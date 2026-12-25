@@ -1,4 +1,5 @@
 import asyncio
+import importlib
 import os
 import re
 import sys
@@ -81,8 +82,6 @@ def text_label(text, **kwargs):
     label = Label(text=ar(text), font_name=FONT, halign="left", valign="middle", **kwargs)
     label.bind(size=label.setter("text_size"))
     return label
-
-
 # line icons, drawn on a 10x10 grid
 SHAPES = {
     "menu": [(1, 8, 9, 8), (1, 5, 9, 5), (1, 2, 9, 2)],
@@ -174,7 +173,6 @@ class Toggle(ButtonBehavior, Widget):
             Color(*(ACCENT if self.active else (0.75, 0.77, 0.8, 1)))
             Ellipse(pos=(self.x + dp(26 if self.active else 2), self.center_y - dp(11)), size=(dp(22), dp(22)))
 
-
 class StopCode(BaseException):
     pass
 
@@ -226,15 +224,7 @@ class Writer:
         pass
 
 
-if platform == "android":
-    # lets https connections (bots, requests) find the certificates
-    import certifi
-    os.environ["SSL_CERT_FILE"] = certifi.where()
-
-
 class IDEApp(App):
-    title = "DF Python"
-
     def build(self):
         if platform in ("win", "linux", "macosx"):
             Window.size = (400, 600)  # preview it like a phone
@@ -337,7 +327,7 @@ class IDEApp(App):
         self.show("Code copied\n")
 
     def open_menu(self):
-        menu = ModalView(size_hint=(0.94, 1), pos_hint={"x": 0}, background="", background_color=(0, 0, 0, 0))
+        menu = ModalView(size_hint=(0.88, 1), pos_hint={"x": 0}, background="", background_color=(0, 0, 0, 0))
         root = paint(BoxLayout(orientation="vertical", spacing=dp(8), padding=(0, dp(10))), BG, 0)
         grey = (0.68, 0.71, 0.77, 1)
 
@@ -406,7 +396,7 @@ class IDEApp(App):
                 size.add_widget(number)
                 size.add_widget(Btn(text="+", on_release=lambda b: change(2)))
                 row("Font Size", control=size)
-                row("Auto Save", control=Toggle(self.auto_save, self.set_auto_save))
+                row("Auto Save", control=Toggle(self.auto_save, lambda v: setattr(self, "auto_save", v)))
                 row("Theme", value=self.theme, action=lambda: choose("theme", THEMES))
                 row("Code Color Scheme", value=self.code_scheme.title(),
                     action=lambda: choose("code_scheme", CODE_SCHEMES))
@@ -417,7 +407,7 @@ class IDEApp(App):
                                                   lambda v: setattr(self.editor, "auto_indent", v)))
                 row("Code Colors", control=Toggle(not isinstance(self.editor.lexer, TextLexer), self.set_colors))
             else:
-                row("App", value="DF Python")
+                row("App", value="Python IDE")
                 row("Python", value=sys.version.split()[0])
 
         def show_tab(name):
@@ -445,14 +435,13 @@ class IDEApp(App):
                 row(title, action=(lambda a=action: run(a)) if action else None)
 
         for name in ("Project", "Assistant", "Analysis", "Tools", "Settings"):
-            tab = IconButton(name.lower(), name, on_release=lambda b, n=name: show_tab(n))
-            tab.label.font_size = dp(9.5)
-            tabs.add_widget(tab)
+            tabs.add_widget(IconButton(name.lower(), name, on_release=lambda b, n=name: show_tab(n)))
         for widget in (tabs, subtabs, page, Widget()):
             root.add_widget(widget)
         show_tab("Settings")
         menu.add_widget(root)
         menu.open()
+
 
     def set_colors(self, on):
         self.editor.lexer = PythonLexer() if on else TextLexer()
@@ -460,27 +449,6 @@ class IDEApp(App):
 
     def mark_dirty(self, *args):
         self.dirty = True
-
-    def set_auto_save(self, on):
-        self.auto_save = on
-        try:
-            with open(os.path.join(self.user_data_dir, "autosave.txt"), "w") as f:
-                f.write("1" if on else "0")
-        except OSError:
-            pass
-        if not on:
-            return
-        path = self.path()
-        # a new file can be saved now, an existing one that was not opened is left alone
-        if path == self.saved_path or not os.path.exists(path):
-            self.save()
-        else:
-            self.show("Auto save: press Save once for this file first\n", "FFD866")
-
-    def on_pause(self):
-        # save when the person leaves the app
-        self.auto_save_tick(0)
-        return True
 
     def auto_save_tick(self, dt):
         if self.auto_save and self.dirty and self.path() == self.saved_path:
@@ -546,19 +514,24 @@ class IDEApp(App):
             self.show("Press Stop first: something is still running\n", "FF5555")
             return
         self.cmd.text = ""
-        if self.mode == "pip" and platform == "android":
-            self.show("Pip does not work in the phone version yet\n", "FF5555")
-            return
-        command = text if self.mode == "terminal" else [sys.executable, "-m", "pip", "install"] + text.split()
+        if self.mode == "terminal":
+            command = "chcp 65001>nul & " + text if platform == "win" else text
+        else:
+            command = [
+                sys.executable, "-m", "pip", "install",
+                "--target", self.custom_libs,
+                "--upgrade", "--force-reinstall"
+            ] + text.split()
         self.show("$ %s\n" % text, "FFD866")
-        if self.mode == "terminal" and platform == "win":
-            command = "chcp 65001>nul & " + command  # UTF-8, so Arabic is readable
         self.start_process(command, shell=self.mode == "terminal")
 
     def read_process(self, proc):
         for line in proc.stdout:
             self.q.put((line, "00FF00"))
         proc.wait()
+        importlib.invalidate_caches()
+        if "discord" in sys.modules:
+            del sys.modules["discord"]
 
     def clear(self):
         self.log = []
@@ -593,13 +566,12 @@ class IDEApp(App):
             self.out_scroll.scroll_y = 0
 
     def on_start(self):
+        self.custom_libs = os.path.join(self.user_data_dir, "user_packages")
+        os.makedirs(self.custom_libs, exist_ok=True)
+        if self.custom_libs not in sys.path:
+            sys.path.insert(0, self.custom_libs)
         # bring back the last file
         self.folder = self.user_data_dir
-        try:
-            with open(os.path.join(self.user_data_dir, "autosave.txt")) as f:
-                self.auto_save = f.read() == "1"
-        except OSError:
-            pass
         try:
             with open(os.path.join(self.user_data_dir, "last.txt"), encoding="utf-8") as f:
                 last = f.read()
@@ -702,8 +674,6 @@ class IDEApp(App):
     def execute(self, code):
         def no_input(*args):
             raise RuntimeError("input() is not supported in this version yet")
-        # bots need an event loop in this thread
-        asyncio.set_event_loop(asyncio.new_event_loop())
         try:
             with redirect_stdout(Writer(self.q)):
                 compiled = compile(code, "<code>", "exec")
