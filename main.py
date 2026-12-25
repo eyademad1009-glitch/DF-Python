@@ -71,7 +71,7 @@ def set_palette(light):
     BG[:] = (0.95, 0.96, 0.97, 1) if light else (0.08, 0.09, 0.11, 1)
     CARD[:] = (0.86, 0.88, 0.91, 1) if light else (0.15, 0.17, 0.21, 1)
     ROW[:] = (1, 1, 1, 1) if light else (0.11, 0.13, 0.16, 1)
-    FG[:] = (0.1, 0.11, 0.13, 1) if light else tuple(FG)
+    FG[:] = (0.1, 0.11, 0.13, 1) if light else (0.92, 0.94, 0.97, 1)
     ACCENT[:] = (0.0, 0.45, 0.4, 1) if light else (0.35, 0.85, 0.72, 1)
 
 
