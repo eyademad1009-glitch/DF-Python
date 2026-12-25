@@ -23,6 +23,9 @@ jobs:
           sudo apt-get install -y zip unzip autoconf automake libtool libtool-bin libltdl-dev pkg-config zlib1g-dev libncurses5-dev cmake libffi-dev libssl-dev
           pip install buildozer==1.5.0 cython==0.29.36
       - name: Build
+        env:
+          YARL_NO_EXTENSIONS: "1"
+          FROZENLIST_NO_EXTENSIONS: "1"
         run: buildozer android debug
       - name: Publish APK
         env:
