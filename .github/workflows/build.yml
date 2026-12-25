@@ -24,12 +24,9 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
       - name: Install Android Build-Tools 33.0.2
         run: |
-          yes | sdkmanager "build-tools;33.0.2" "platforms;android-33"
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "build-tools;33.0.2" "platforms;android-33"
 
       - name: Install Buildozer and dependencies
         run: |
@@ -39,8 +36,6 @@ jobs:
           pip install buildozer cython==0.29.36 virtualenv
 
       - name: Build APK with Buildozer
-        env:
-          ANDROID_SDK_ROOT: ${{ env.ANDROID_HOME }}
         run: |
           mkdir -p ~/.buildozer/android/platform
           ln -s $ANDROID_HOME ~/.buildozer/android/platform/android-sdk
@@ -51,4 +46,3 @@ jobs:
         with:
           name: LitePython-APK
           path: bin/*.apk
-
