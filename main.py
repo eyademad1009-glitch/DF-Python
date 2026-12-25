@@ -250,7 +250,7 @@ class IDEApp(App):
         self.stop_flag = threading.Event()
         self.thread = self.proc = self.mode = None
         self.log = []
-        self.dirty = self.auto_save = False
+        self.dirty, self.auto_save = False, True
         self.font_label, self.theme = "Roboto Mono", "Dark"
         self.code_scheme, self.editor_scheme = "monokai", "Graphite"
         self.saved_path = None
@@ -273,8 +273,7 @@ class IDEApp(App):
         self.editor = Editor(lexer=PythonLexer(), style_name="monokai", foreground_color=(1, 1, 1, 1),
                              background_normal="", background_active="",
                              background_color=(0.12, 0.12, 0.12, 1), cursor_color=(1, 1, 1, 1),
-                             font_size=sp(14), size_hint_y=0.65,
-                             text='for i in range(3):\n    print("أهلا يا مروان", i)\n')
+                             font_size=sp(14), )
         root.add_widget(self.editor)
         self.editor.use_bubble = self.editor.use_handles = False
         self.editor.bind(text=self.update_font)
@@ -297,16 +296,23 @@ class IDEApp(App):
         self.cmd.bind(on_text_validate=self.send_command)
         self.cmd_row = BoxLayout(size_hint_y=None, height=dp(40))
         self.cmd_row.add_widget(self.cmd)
-        self.cmd_row.add_widget(self.tool_button("\u2716\nClose", lambda: self.set_mode(None),
-                                                 color=(0.55, 0.2, 0.2, 1)))
 
         self.output = Label(markup=True, font_name=FONT, size_hint_y=None,
                             halign="left", valign="top")
         self.output.bind(width=lambda w, v: setattr(w, "text_size", (v, None)),
                          texture_size=lambda w, v: setattr(w, "height", v[1]))
-        out_scroll = self.out_scroll = ScrollView(size_hint_y=0.35)
-        out_scroll.add_widget(self.output)
-        root.add_widget(out_scroll)
+        self.out_scroll = ScrollView()
+        self.out_scroll.add_widget(self.output)
+        self.editor_views = [top, self.editor, bar_scroll]
+        self.screen_title = Label(font_name=FONT, font_size=sp(15))
+        self.screen_bar = BoxLayout(size_hint_y=None, height=dp(48), spacing=dp(2))
+        self.screen_bar.add_widget(Btn(text="\u2716 Close", size_hint_x=None, width=dp(84),
+                                       color=(0.55, 0.2, 0.2, 1), on_release=lambda b: self.set_mode(None)))
+        self.screen_bar.add_widget(self.screen_title)
+        self.screen_bar.add_widget(Btn(text="\u25a0 Stop", size_hint_x=None, width=dp(70),
+                                       on_release=lambda b: self.stop_running()))
+        self.screen_bar.add_widget(Btn(text="Libraries", size_hint_x=None, width=dp(84),
+                                       on_release=lambda b: self.show_libraries()))
 
         Clock.schedule_interval(self.update_output, 0.1)
         return root
@@ -336,6 +342,7 @@ class IDEApp(App):
         self.redraw_editor()
 
     def check_code(self):
+        self.set_mode("output")
         try:
             compile(self.editor.text, self.name_box.text, "exec")
             self.show("No syntax errors\n")
@@ -343,9 +350,11 @@ class IDEApp(App):
             self.show("Line %s: %s\n" % (getattr(error, "lineno", "?"), getattr(error, "msg", error)), "FF5555")
 
     def count_code(self):
+        self.set_mode("output")
         self.show("Lines: %d   Characters: %d\n" % (len(self.editor.text.split("\n")), len(self.editor.text)))
 
     def share_code(self):
+        self.set_mode("output")
         Clipboard.copy(self.editor.text)
         self.show("Code copied\n")
 
@@ -496,7 +505,9 @@ class IDEApp(App):
         return True
 
     def auto_save_tick(self, dt):
-        if self.auto_save and self.dirty and self.path() == self.saved_path:
+        if not (self.auto_save and self.dirty) or self.name_box.focus or not self.name_box.text.strip():
+            return
+        if self.path() == self.saved_path or not os.path.exists(self.path()):
             self.save(quiet=True)
 
     def redraw_editor(self):
@@ -513,14 +524,35 @@ class IDEApp(App):
 
     def set_mode(self, mode):
         self.mode = mode
-        if self.cmd_row.parent:
-            self.main_box.remove_widget(self.cmd_row)
-        self.editor.size_hint_y = 0.25 if mode else 0.65
-        if mode:
+        self.main_box.clear_widgets()
+        if not mode:
+            for widget in self.editor_views:
+                self.main_box.add_widget(widget)
+            return
+        self.screen_title.text = mode.title()
+        self.main_box.add_widget(self.screen_bar)
+        if mode != "output":
             self.cmd.hint_text = "Command, then Enter" if mode == "terminal" else "Library name, then Enter"
-            self.main_box.add_widget(self.cmd_row, index=1)  # above the output
-            self.show("--- %s: type in the box above ---\n" % mode.title(), "FFD866")
+            self.main_box.add_widget(self.cmd_row)
             Clock.schedule_once(lambda dt: setattr(self.cmd, "focus", True), 0.3)
+        self.main_box.add_widget(self.out_scroll)
+
+    def show_libraries(self):
+        from importlib.metadata import distributions
+        if platform == "android":
+            mine = distributions(path=[self.packages_dir()])
+            self.show("Built in: requests, kivy, pygments, arabic-reshaper, python-bidi, urllib3, "
+                      "idna, certifi, charset-normalizer, six, pip\n", "FFD866")
+        else:
+            mine = distributions()
+        names = sorted({"%s %s" % (d.metadata["Name"], d.version) for d in mine}, key=str.lower)
+        self.show("Installed:\n%s\n" % ("\n".join(names) or "nothing yet"))
+
+    def stop_running(self):
+        if self.busy():
+            self.stop_flag.set()
+            self.kill_process()
+            self.show("\nStopped\n", "FF5555")
 
     def busy(self):
         return (self.thread and self.thread.is_alive()) or (self.proc and self.proc.poll() is None)
@@ -687,6 +719,7 @@ class IDEApp(App):
             if not quiet:
                 self.show("Saved: %s\n" % path)
         except OSError as error:
+            self.set_mode("output")
             self.show("Error: %s\n" % error, "FF5555")
 
     def load(self, path):
@@ -737,11 +770,11 @@ class IDEApp(App):
 
     def run_or_stop(self):
         if self.busy():
-            self.stop_flag.set()
-            self.kill_process()
-            self.show("\nStopped\n", "FF5555")
+            self.stop_running()
+            self.set_mode("output")
             return
         self.clear()
+        self.set_mode("output")
         self.stop_flag.clear()
         if platform in ("win", "linux", "macosx"):
             # a separate process can always be stopped
