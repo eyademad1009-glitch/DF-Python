@@ -22,6 +22,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y zip unzip autoconf automake libtool libtool-bin libltdl-dev pkg-config zlib1g-dev libncurses5-dev cmake libffi-dev libssl-dev
           pip install buildozer==1.5.0 cython==0.29.36
+      - name: Clean cache
+        run: rm -rf .buildozer
       - name: Build
         env:
           YARL_NO_EXTENSIONS: "1"
