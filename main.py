@@ -63,9 +63,19 @@ class Btn(Button):
         self.box.size = (self.width - dp(2), self.height - dp(2))
 
 
-BG = (0.08, 0.09, 0.11, 1)
-CARD = (0.15, 0.17, 0.21, 1)
-ACCENT = (0.35, 0.85, 0.72, 1)
+# lists, so the theme can change them
+BG, CARD, ROW, FG, ACCENT = [], [], [], [], []
+
+
+def set_palette(light):
+    BG[:] = (0.95, 0.96, 0.97, 1) if light else (0.08, 0.09, 0.11, 1)
+    CARD[:] = (0.86, 0.88, 0.91, 1) if light else (0.15, 0.17, 0.21, 1)
+    ROW[:] = (1, 1, 1, 1) if light else (0.11, 0.13, 0.16, 1)
+    FG[:] = (0.1, 0.11, 0.13, 1) if light else tuple(FG)
+    ACCENT[:] = (0.0, 0.45, 0.4, 1) if light else (0.35, 0.85, 0.72, 1)
+
+
+set_palette(False)
 
 
 def paint(widget, color, radius=12):
@@ -78,6 +88,7 @@ def paint(widget, color, radius=12):
 
 
 def text_label(text, **kwargs):
+    kwargs.setdefault("color", tuple(FG))
     label = Label(text=ar(text), font_name=FONT, halign="left", valign="middle", **kwargs)
     label.bind(size=label.setter("text_size"))
     return label
@@ -110,7 +121,7 @@ CODE_SCHEMES = ["monokai", "dracula", "native", "vim"]
 BACKGROUNDS = {"Graphite": (0.12, 0.13, 0.15, 1), "Deep Sea": (0.07, 0.13, 0.17, 1),
                "Night": (0.04, 0.04, 0.06, 1),
                "White": (1, 1, 1, 1)}
-THEMES = {"Dark": (0.08, 0.09, 0.11, 1), "Black": (0, 0, 0, 1)}
+THEMES = {"Dark": (0.08, 0.09, 0.11, 1), "Black": (0, 0, 0, 1), "Light": (0.95, 0.96, 0.97, 1)}
 FONTS = {"Roboto Mono": "RobotoMono-Regular", "Roboto": "Roboto", "DejaVu": "DejaVuSans"}
 
 
@@ -127,7 +138,7 @@ class IconButton(ButtonBehavior, Widget):
     def __init__(self, shape, title, tint=(0.92, 0.94, 0.97, 1), **kwargs):
         super().__init__(**kwargs)
         self.shape, self.tint, self.selected = shape, tint, False
-        self.label = Label(text=title, font_name=FONT, font_size=sp(11), color=tint)
+        self.label = Label(text=title, font_name=FONT, font_size=dp(11), color=tint)
         self.add_widget(self.label)
         self.bind(pos=self.draw, size=self.draw)
 
@@ -194,6 +205,41 @@ class CommandInput(TextInput):
         return super()._create_line_label(text, hint)
 
 
+class Console(CommandInput):
+    locked = 0  # everything before this was printed and cannot be edited
+    on_command = None
+
+    def insert_text(self, substring, from_undo=False):
+        if self.readonly:
+            return
+        if self.cursor_index() < self.locked:
+            self.cursor = self.get_cursor_from_index(len(self.text))
+        if "\n" in substring:
+            typed = self.text[self.locked:] + substring.split("\n")[0]
+            self.text = self.text[:self.locked] + typed + "\n"
+            self.locked = len(self.text)
+            self.cursor = self.get_cursor_from_index(self.locked)
+            self.on_command(typed)
+            return
+        return super().insert_text(substring, from_undo=from_undo)
+
+    def do_backspace(self, from_undo=False, mode="bkspc"):
+        if self.cursor_index() > self.locked or self.selection_text:
+            return super().do_backspace(from_undo, mode)
+
+    def delete_selection(self, from_undo=False):
+        if self.selection_text and min(self.selection_from, self.selection_to) < self.locked:
+            return
+        return super().delete_selection(from_undo)
+
+    def write_output(self, text):
+        typed = self.text[self.locked:]
+        printed = (self.text[:self.locked] + text)[-4000:]
+        self.text = printed + typed
+        self.locked = len(printed)
+        self.cursor = self.get_cursor_from_index(len(self.text))
+
+
 class Editor(CodeInput):
     auto_indent = True
 
@@ -249,7 +295,6 @@ class IDEApp(App):
         self.q = queue.Queue(maxsize=500)
         self.stop_flag = threading.Event()
         self.thread = self.proc = self.mode = None
-        self.log = []
         self.dirty, self.auto_save = False, True
         self.font_label, self.theme = "Roboto Mono", "Dark"
         self.code_scheme, self.editor_scheme = "monokai", "Graphite"
@@ -273,7 +318,7 @@ class IDEApp(App):
         self.editor = Editor(lexer=PythonLexer(), style_name="monokai", foreground_color=(1, 1, 1, 1),
                              background_normal="", background_active="",
                              background_color=(0.12, 0.12, 0.12, 1), cursor_color=(1, 1, 1, 1),
-                             font_size=sp(14), )
+                             font_size=dp(14), )
         root.add_widget(self.editor)
         self.editor.use_bubble = self.editor.use_handles = False
         self.editor.bind(text=self.update_font)
@@ -285,40 +330,31 @@ class IDEApp(App):
         bar.bind(minimum_width=bar.setter("width"))
         for symbol in ["PASTE", "ALL", "TAB", ":", "(", ")", "[", "]", '"', "'", "=", "#", "_"]:
             bar.add_widget(Btn(text=symbol, size_hint_x=None, width=dp(58 if len(symbol) > 2 else 38),
-                               font_size=sp(13), on_release=self.add_symbol))
+                               font_size=dp(13), on_release=self.add_symbol))
         bar_scroll = ScrollView(size_hint_y=None, height=dp(34), do_scroll_y=False, bar_width=0)
         bar_scroll.add_widget(bar)
         root.add_widget(bar_scroll)
 
-        self.cmd = CommandInput(font_name=FONT, multiline=False, background_normal="", background_active="",
-                             background_color=(0.22, 0.22, 0.22, 1), foreground_color=(1, 1, 1, 1),
-                             cursor_color=(1, 1, 1, 1), size_hint_y=None, height=dp(40), text_validate_unfocus=False)
-        self.cmd.bind(on_text_validate=self.send_command)
-        self.cmd_row = BoxLayout(size_hint_y=None, height=dp(40))
-        self.cmd_row.add_widget(self.cmd)
-
-        self.output = Label(markup=True, font_name=FONT, size_hint_y=None,
-                            halign="left", valign="top")
-        self.output.bind(width=lambda w, v: setattr(w, "text_size", (v, None)),
-                         texture_size=lambda w, v: setattr(w, "height", v[1]))
-        self.out_scroll = ScrollView()
-        self.out_scroll.add_widget(self.output)
+        self.console = Console(font_name=FONT, font_size=dp(14), readonly=True, keyboard_suggestions=False,
+                               background_normal="", background_active="")
+        self.console.on_command = self.send_command
+        self.need_prompt = False
         self.editor_views = [top, self.editor, bar_scroll]
-        self.screen_title = Label(font_name=FONT, font_size=sp(15))
+        self.screen_title = Label(font_name=FONT, font_size=dp(15))
         self.screen_bar = BoxLayout(size_hint_y=None, height=dp(48), spacing=dp(2))
         self.screen_bar.add_widget(Btn(text="\u2716 Close", size_hint_x=None, width=dp(84),
                                        color=(0.55, 0.2, 0.2, 1), on_release=lambda b: self.set_mode(None)))
         self.screen_bar.add_widget(self.screen_title)
-        self.screen_bar.add_widget(Btn(text="\u25a0 Stop", size_hint_x=None, width=dp(70),
+        self.screen_bar.add_widget(Btn(text="\u25a0 Stop", size_hint_x=None, width=dp(72), font_size=dp(13),
                                        on_release=lambda b: self.stop_running()))
-        self.screen_bar.add_widget(Btn(text="Libraries", size_hint_x=None, width=dp(84),
+        self.screen_bar.add_widget(Btn(text="Libraries", size_hint_x=None, width=dp(92), font_size=dp(13),
                                        on_release=lambda b: self.show_libraries()))
 
         Clock.schedule_interval(self.update_output, 0.1)
         return root
 
     def tool_button(self, text, action, **kwargs):
-        return Btn(text=text, halign="center", font_size=sp(11), size_hint_x=None,
+        return Btn(text=text, halign="center", font_size=dp(11), size_hint_x=None,
                    width=dp(46), on_release=lambda *a: action(), **kwargs)
 
     def icon_button(self, shape, title, action, **kwargs):
@@ -332,12 +368,22 @@ class IDEApp(App):
 
     def apply_look(self):
         Window.clearcolor = THEMES[self.theme]
-        white = self.editor_scheme == "White"
+        light = self.theme == "Light"
+        set_palette(light)
+        white = light or self.editor_scheme == "White"
         # dark letters and cursor on the white background
         self.editor.ink = (0.1, 0.1, 0.1, 1) if white else (1, 1, 1, 1)
         self.editor.cursor_color = self.editor.ink
         self.editor.style_name = "friendly" if white else self.code_scheme
-        self.editor.background_color = BACKGROUNDS[self.editor_scheme]
+        self.editor.background_color = (1, 1, 1, 1) if white else BACKGROUNDS[self.editor_scheme]
+        self.console.background_color = ROW[:]
+        self.console.ink = self.console.foreground_color = self.console.cursor_color = FG[:]
+        self.name_box.background_color = CARD[:]
+        self.name_box.foreground_color = self.name_box.cursor_color = FG[:]
+        self.screen_title.color = FG[:]
+        for button in self.editor_views[0].children:
+            if isinstance(button, IconButton) and button is not self.run_button:
+                button.set_look(tint=tuple(FG))
         self.update_font()
         self.redraw_editor()
 
@@ -370,11 +416,11 @@ class IDEApp(App):
         holder = BoxLayout(size_hint_y=None, height=dp(112), padding=(dp(12), 0))
         card = paint(BoxLayout(padding=dp(12)), CARD)
         info = BoxLayout(orientation="vertical")
-        info.add_widget(text_label(self.name_box.text + ("*" if self.dirty else ""), font_size=sp(16)))
+        info.add_widget(text_label(self.name_box.text + ("*" if self.dirty else ""), font_size=dp(16)))
         for line in ("unsaved" if self.dirty else "saved",
                      "Line %d/%d" % (self.editor.cursor_row + 1, len(self.editor.text.split("\n"))),
                      "Column %d" % (self.editor.cursor_col + 1)):
-            info.add_widget(text_label(line, color=grey, font_size=sp(12)))
+            info.add_widget(text_label(line, color=grey, font_size=dp(12)))
         card.add_widget(info)
         card.add_widget(IconButton("share", "", size_hint=(None, None), size=(dp(40), dp(48)),
                                    pos_hint={"top": 1}, on_release=lambda b: run(self.share_code)))
@@ -388,8 +434,8 @@ class IDEApp(App):
 
         def row(title, control=None, value="", action=None):
             line = Row(size_hint_y=None, height=dp(44), padding=(dp(12), 0))
-            paint(line, (0.11, 0.13, 0.16, 1), 0)
-            line.add_widget(text_label(title, font_size=sp(14)))
+            paint(line, ROW, 0)
+            line.add_widget(text_label(title, font_size=dp(14)))
             if control:
                 line.add_widget(control)
             elif value:
@@ -398,27 +444,32 @@ class IDEApp(App):
                 line.add_widget(right)
             if action:
                 line.bind(on_release=lambda w: action())
+            elif isinstance(control, Toggle):
+                line.bind(on_release=lambda w: control.on_release())
             page.add_widget(line)
 
         def header(title):
             line = paint(BoxLayout(size_hint_y=None, height=dp(40), padding=(dp(12), 0)), CARD)
-            line.add_widget(text_label(title, color=ACCENT, font_size=sp(15)))
+            line.add_widget(text_label(title, color=ACCENT, font_size=dp(15)))
             page.add_widget(line)
 
         def choose(attribute, options):
             setattr(self, attribute, after(getattr(self, attribute), options))
             self.apply_look()
-            show_sub("Appearance")
+            with open(os.path.join(self.user_data_dir, "theme.txt"), "w") as f:
+                f.write(self.theme)
+            menu.dismiss()
+            self.open_menu()
 
         def show_sub(name):
             page.clear_widgets()
             for button in subtabs.children:
-                button.set_look(tint=ACCENT if button.shape == name.lower() else (0.92, 0.94, 0.97, 1))
+                button.set_look(tint=ACCENT if button.shape == name.lower() else tuple(FG))
             header(name)
             if name == "Appearance":
                 row("Font", value=self.font_label, action=lambda: choose("font_label", FONTS))
                 size = BoxLayout(size_hint_x=None, width=dp(120))
-                number = Label(text=str(int(self.editor.font_size)))
+                number = Label(text=str(int(self.editor.font_size)), color=tuple(FG))
 
                 def change(step):
                     self.zoom(step)
@@ -445,7 +496,7 @@ class IDEApp(App):
         def show_tab(name):
             for button in tabs.children:
                 on = button.shape == name.lower()
-                button.set_look(tint=ACCENT if on else (0.92, 0.94, 0.97, 1), selected=on)
+                button.set_look(tint=ACCENT if on else tuple(FG), selected=on)
             page.clear_widgets()
             subtabs.clear_widgets()
             subtabs.height = dp(56) if name == "Settings" else 0
@@ -461,7 +512,7 @@ class IDEApp(App):
                 "Assistant": [("AI helper: not added yet", None)],
                 "Analysis": [("Check for errors", self.check_code), ("Count lines", self.count_code)],
                 "Tools": [("Terminal", lambda: self.set_mode("terminal")),
-                          ("Pip", lambda: self.set_mode("pip")), ("Clear output", self.clear)],
+                          ("Pip", lambda: self.set_mode("pip")), ("Installed libraries", self.open_libraries), ("Clear output", self.clear)],
             }
             for title, action in items[name]:
                 row(title, action=(lambda a=action: run(a)) if action else None)
@@ -518,24 +569,29 @@ class IDEApp(App):
         self.editor._refresh_text(self.editor.text)
 
     def zoom(self, step):
-        size = min(sp(32), max(sp(10), self.editor.font_size + sp(step)))
-        self.editor.font_size = self.output.font_size = size
+        size = min(dp(32), max(dp(10), self.editor.font_size + dp(step)))
+        self.editor.font_size = self.console.font_size = size
         self.redraw_editor()
 
     def set_mode(self, mode):
         self.mode = mode
         self.main_box.clear_widgets()
         if not mode:
+            self.console.focus = False
             for widget in self.editor_views:
                 self.main_box.add_widget(widget)
             return
         self.screen_title.text = mode.title()
         self.main_box.add_widget(self.screen_bar)
+        self.main_box.add_widget(self.console)
+        self.console.readonly = mode == "output"
         if mode != "output":
-            self.cmd.hint_text = "Command, then Enter" if mode == "terminal" else "Library name, then Enter"
-            self.main_box.add_widget(self.cmd_row)
-            Clock.schedule_once(lambda dt: setattr(self.cmd, "focus", True), 0.3)
-        self.main_box.add_widget(self.out_scroll)
+            self.need_prompt = True
+            Clock.schedule_once(lambda dt: setattr(self.console, "focus", True), 0.3)
+
+    def open_libraries(self):
+        self.set_mode("output")
+        self.show_libraries()
 
     def show_libraries(self):
         from importlib.metadata import distributions
@@ -583,14 +639,14 @@ class IDEApp(App):
     def on_stop(self):
         self.kill_process()
 
-    def send_command(self, *args):
-        text = self.cmd.text.strip()
+    def send_command(self, typed):
+        text = typed.strip()
+        self.need_prompt = True
         if not text:
             return
         if self.busy():
             self.show("Press Stop first: something is still running\n", "FF5555")
             return
-        self.cmd.text = ""
         words = text.split()
         pip_args = None
         if words[0] in ("pip", "pip3"):
@@ -601,7 +657,6 @@ class IDEApp(App):
             self.run_pip(pip_args)
             return
         command = text
-        self.show("$ %s\n" % text, "FFD866")
         if self.mode == "terminal" and platform == "win":
             command = "chcp 65001>nul & " + command  # UTF-8, so Arabic is readable
         self.start_process(command, shell=self.mode == "terminal")
@@ -610,7 +665,6 @@ class IDEApp(App):
         return os.path.join(self.user_data_dir, "site-packages")
 
     def run_pip(self, args):
-        self.show("$ pip %s\n" % " ".join(args), "FFD866")
         if platform != "android":
             self.start_process([sys.executable, "-m", "pip"] + args)
             return
@@ -640,8 +694,8 @@ class IDEApp(App):
         proc.wait()
 
     def clear(self):
-        self.log = []
-        self.output.text = ""
+        self.console.text = ""
+        self.console.locked = 0
 
     def add_symbol(self, button):
         if button.text == "PASTE":
@@ -661,28 +715,20 @@ class IDEApp(App):
         if self.editor.font_name != font:
             self.editor.font_name = font
 
-    def show(self, text, color="00FF00"):
-        if self.log and self.log[-1][1] == color:
-            self.log[-1][0] += text
-        else:
-            self.log.append([text, color])
-        # keep only the newest text so weak phones stay fast
-        self.log = self.log[-20:]
-        self.log[-1][0] = self.log[-1][0][-2000:]
-        parts = []
-        for chunk, c in self.log:
-            body = "\n".join(ar(line) for line in chunk.split("\n"))
-            parts.append("[color=%s]%s[/color]" % (c, escape_markup(body)))
-        self.output.text = "".join(parts)
-        Clock.schedule_once(self.scroll_to_end)
-
-    def scroll_to_end(self, *args):
-        if self.output.height > self.out_scroll.height:
-            self.out_scroll.scroll_y = 0
+    def show(self, text, color=None):
+        self.console.write_output(text)
 
     def on_start(self):
         # bring back the last file
         self.folder = self.user_data_dir
+        try:
+            with open(os.path.join(self.user_data_dir, "theme.txt")) as f:
+                saved_theme = f.read()
+            if saved_theme in THEMES:
+                self.theme = saved_theme
+        except OSError:
+            pass
+        self.apply_look()
         if platform == "android":
             # installed libraries come first, even if the app has another version
             sys.path.insert(0, self.packages_dir())
@@ -814,6 +860,9 @@ class IDEApp(App):
             if self.q.empty():
                 break
             self.show(*self.q.get())
+        if self.need_prompt and self.mode in ("terminal", "pip") and self.q.empty() and not self.busy():
+            self.need_prompt = False
+            self.show("$ " if self.mode == "terminal" else "pip> ")
         shape, title = ("stop", "Stop") if self.busy() else ("play", "Run")
         if self.run_button.shape != shape:
             self.run_button.label.text = title
