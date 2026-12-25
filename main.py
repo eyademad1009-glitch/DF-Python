@@ -249,12 +249,21 @@ class Editor(CodeInput):
             return arabic_texture(self, text)
         return super()._create_line_label(text, hint)
 
+    def do_backspace(self, from_undo=False, mode="bkspc"):
+        if self.selection_text:
+            return self.delete_selection()
+        return super().do_backspace(from_undo, mode)
+
     # Auto indent after ":"
     def insert_text(self, substring, from_undo=False):
         substring = substring.replace("\r\n", "\n").replace("\r", "\n")
+        substring = substring.replace("\u2028", "\n").replace("\xa0", " ")
         if len(substring) > 1 and "\n" in substring:
-            # redraw everything after a big paste so no line stays hidden
-            Clock.schedule_once(lambda dt: self._refresh_text(self.text))
+            substring = substring.lstrip("\n").replace("\t", "    ")
+            start = self.cursor_index()
+            self.text = self.text[:start] + substring + self.text[start:]
+            self.cursor = self.get_cursor_from_index(start + len(substring))
+            return
         if substring == "\n" and self.auto_indent:
             line = self.text[:self.cursor_index()].split("\n")[-1]
             indent = line[:len(line) - len(line.lstrip())]
@@ -264,13 +273,50 @@ class Editor(CodeInput):
         return super().insert_text(substring, from_undo=from_undo)
 
 
+class LineNumbers(Widget):
+    def __init__(self, editor, **kwargs):
+        super().__init__(size_hint_x=None, width=dp(36), **kwargs)
+        self.editor, self.state = editor, None
+        Clock.schedule_interval(self.refresh, 1 / 15)
+
+    def refresh(self, dt):
+        e = self.editor
+        count = e.text.count("\n") + 1
+        state = (count, e.scroll_y, e.top, self.right, self.y, e.line_height, e.font_size)
+        if state == self.state:  # nothing moved, draw nothing
+            return
+        self.state = state
+        step = e.line_height + e.line_spacing
+        self.canvas.clear()
+        with self.canvas:
+            Color(0.5, 0.52, 0.58, 1)
+            for i in range(max(0, int(e.scroll_y // step)), count):
+                y = e.top - e.padding[1] - (i + 1) * step + e.scroll_y
+                if y < self.y:
+                    break
+                if y + e.line_height > self.top + 1:
+                    continue
+                label = CoreLabel(text=str(i + 1), font_size=e.font_size * 0.85)
+                label.refresh()
+                texture = label.texture
+                Rectangle(texture=texture, size=texture.size,
+                          pos=(self.right - texture.width - dp(4), y + (e.line_height - texture.height) / 2))
+
+
 class Writer:
     def __init__(self, q):
         self.q = q
 
     def write(self, text):
-        self.q.put((text, "00FF00"))
-        return len(text)
+        while True:
+            try:
+                self.q.put_nowait((text, "00FF00"))
+                return len(text)
+            except queue.Full:
+                try:
+                    self.q.get_nowait()  # drop the oldest line
+                except queue.Empty:
+                    pass
 
     def flush(self):
         pass
@@ -299,6 +345,7 @@ class IDEApp(App):
         self.font_label, self.theme = "Roboto Mono", "Dark"
         self.code_scheme, self.editor_scheme = "monokai", "Graphite"
         self.saved_path = None
+        self.running, self.log_position = False, 0
 
         root = self.main_box = BoxLayout(orientation="vertical", padding=0, spacing=dp(2))
 
@@ -318,12 +365,15 @@ class IDEApp(App):
         self.editor = Editor(lexer=PythonLexer(), style_name="monokai", foreground_color=(1, 1, 1, 1),
                              background_normal="", background_active="",
                              background_color=(0.12, 0.12, 0.12, 1), cursor_color=(1, 1, 1, 1),
-                             font_size=dp(14), )
-        root.add_widget(self.editor)
+                             font_size=dp(14), do_wrap=False, keyboard_suggestions=False)
+        editor_row = BoxLayout()
+        editor_row.add_widget(LineNumbers(self.editor))
+        editor_row.add_widget(self.editor)
+        root.add_widget(editor_row)
         self.editor.use_bubble = self.editor.use_handles = False
         self.editor.bind(text=self.update_font)
         self.editor.bind(text=self.mark_dirty)
-        Clock.schedule_interval(self.auto_save_tick, 3)
+        Clock.schedule_interval(self.auto_save_tick, 1)
         self.update_font()
 
         bar = BoxLayout(size_hint_x=None)
@@ -339,7 +389,7 @@ class IDEApp(App):
                                background_normal="", background_active="")
         self.console.on_command = self.send_command
         self.need_prompt = False
-        self.editor_views = [top, self.editor, bar_scroll]
+        self.editor_views = [top, editor_row, bar_scroll]
         self.screen_title = Label(font_name=FONT, font_size=dp(15))
         self.screen_bar = BoxLayout(size_hint_y=None, height=dp(48), spacing=dp(2))
         self.screen_bar.add_widget(Btn(text="\u2716 Close", size_hint_x=None, width=dp(84),
@@ -556,10 +606,25 @@ class IDEApp(App):
         return True
 
     def auto_save_tick(self, dt):
-        if not (self.auto_save and self.dirty) or self.name_box.focus or not self.name_box.text.strip():
+        if not (self.auto_save and self.dirty):
             return
-        if self.path() == self.saved_path or not os.path.exists(self.path()):
-            self.save(quiet=True)
+        path = self.saved_path
+        if not path:
+            # a file that was never saved gets a free name, so nothing is overwritten
+            if not self.editor.text.strip():
+                return
+            path, number = os.path.join(self.user_data_dir, "new.py"), 1
+            while os.path.exists(path):
+                path, number = os.path.join(self.user_data_dir, "new%d.py" % number), number + 1
+            self.folder, self.name_box.text = os.path.split(path)
+        try:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(self.editor.text)
+        except OSError as error:
+            self.show("Auto save error: %s\n" % error)
+            return
+        self.dirty, self.saved_path = False, path
+        self.remember(path)
 
     def redraw_editor(self):
         # Kivy keeps old drawings of the lines, so throw them away
@@ -608,10 +673,15 @@ class IDEApp(App):
         if self.busy():
             self.stop_flag.set()
             self.kill_process()
+            if self.running:
+                service, activity = self.runner()
+                service.stop(activity)
+                open(self.data_file("run.done"), "w").close()
+                self.running = False
             self.show("\nStopped\n", "FF5555")
 
     def busy(self):
-        return (self.thread and self.thread.is_alive()) or (self.proc and self.proc.poll() is None)
+        return self.running or (self.thread and self.thread.is_alive()) or (self.proc and self.proc.poll() is None)
 
     def start_process(self, command, shell=False):
         folder = os.path.dirname(sys.executable)
@@ -637,6 +707,7 @@ class IDEApp(App):
             self.proc.kill()
 
     def on_stop(self):
+        self.auto_save_tick(0)
         self.kill_process()
 
     def send_command(self, typed):
@@ -732,6 +803,9 @@ class IDEApp(App):
         if platform == "android":
             # installed libraries come first, even if the app has another version
             sys.path.insert(0, self.packages_dir())
+            # code that was still running when the app was closed
+            if os.path.exists(self.data_file("run.log")) and not os.path.exists(self.data_file("run.done")):
+                self.running = True
         try:
             with open(os.path.join(self.user_data_dir, "autosave.txt")) as f:
                 self.auto_save = f.read() == "1"
@@ -829,37 +903,47 @@ class IDEApp(App):
                 f.write(self.editor.text)
             self.start_process([sys.executable, script])
         else:
-            self.thread = threading.Thread(target=self.execute, args=(self.editor.text,), daemon=True)
-            self.thread.start()
+            self.start_service()
 
-    def tracer(self, frame, event, arg):
-        if self.stop_flag.is_set():
-            raise StopCode()
-        return self.tracer
+    def data_file(self, name):
+        return os.path.join(self.user_data_dir, name)
 
-    def execute(self, code):
-        def no_input(*args):
-            raise RuntimeError("input() is not supported in this version yet")
-        # bots need an event loop in this thread
-        asyncio.set_event_loop(asyncio.new_event_loop())
+    def runner(self):
+        from jnius import autoclass
+        activity = autoclass("org.kivy.android.PythonActivity").mActivity
+        return autoclass("org.df.dfpython.ServiceRunner"), activity
+
+    def start_service(self):
+        with open(self.data_file("_run.py"), "w", encoding="utf-8") as f:
+            f.write(self.editor.text)
+        open(self.data_file("run.log"), "w").close()
+        if os.path.exists(self.data_file("run.done")):
+            os.remove(self.data_file("run.done"))
+        service, activity = self.runner()
+        service.start(activity, self.user_data_dir)
+        self.running, self.log_position = True, 0
+
+    def read_log(self):
+        done = os.path.exists(self.data_file("run.done"))
         try:
-            with redirect_stdout(Writer(self.q)):
-                compiled = compile(code, "<code>", "exec")
-                sys.settrace(self.tracer)
-                exec(compiled, {"__name__": "__main__", "input": no_input})
-        except StopCode:
-            self.q.put(("\nStopped\n", "FF5555"))
-        except BaseException:
-            sys.settrace(None)
-            self.q.put((traceback.format_exc(), "FF5555"))
-        finally:
-            sys.settrace(None)
+            with open(self.data_file("run.log"), encoding="utf-8", errors="replace") as f:
+                f.seek(self.log_position)
+                text = f.read(4000)
+                self.log_position = f.tell()
+        except OSError:
+            return
+        if text:
+            self.show(text)
+        elif done:
+            self.running = False
 
     def update_output(self, dt):
         for _ in range(50):
             if self.q.empty():
                 break
             self.show(*self.q.get())
+        if self.running:
+            self.read_log()
         if self.need_prompt and self.mode in ("terminal", "pip") and self.q.empty() and not self.busy():
             self.need_prompt = False
             self.show("$ " if self.mode == "terminal" else "pip> ")
