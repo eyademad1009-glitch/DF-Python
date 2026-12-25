@@ -1,24 +1,19 @@
 [app]
-title = LitePython IDE
-package.name = litepythonide
-package.domain = org.eyad.ide
+title = DF Python
+package.name = dfpython
+package.domain = org.df
 source.dir = .
-source.include_exts = py,png,jpg,kv,atlas
-version = 1.0
-
-requirements = python3,kivy==2.3.0,pygments,arabic-reshaper,python-bidi
-
+source.include_exts = py
+version = 0.1
+requirements = python3==3.11.5,hostpython3==3.11.5,kivy==2.3.0,pygments,arabic-reshaper,python-bidi==0.4.2,six,requests,urllib3,idna,certifi,charset-normalizer,openssl
 orientation = portrait
 fullscreen = 0
-
-android.permissions = WRITE_EXTERNAL_STORAGE,READ_EXTERNAL_STORAGE
-
+android.permissions = INTERNET
 android.api = 33
-android.minapi = 21
-android.build_tools_version = 33.0.2
-android.archs = arm64-v8a,armeabi-v7a
+android.minapi = 24
+android.archs = arm64-v8a, armeabi-v7a
 android.accept_sdk_license = True
+p4a.branch = v2024.01.21
 
 [buildozer]
 log_level = 2
-warn_on_root = 1
