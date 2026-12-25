@@ -102,6 +102,8 @@ def text_label(text, **kwargs):
     label = Label(text=ar(text), font_name=FONT, halign="left", valign="middle", **kwargs)
     label.bind(size=label.setter("text_size"))
     return label
+
+
 SHAPES = {
     "menu": [(1, 8, 9, 8), (1, 5, 9, 5), (1, 2, 9, 2)],
     "new": [(5, 1, 5, 9), (1, 5, 9, 5)],
@@ -237,6 +239,8 @@ class Writer:
 
     def flush(self):
         pass
+
+
 class IDEApp(App):
     def build(self):
         if platform in ("win", "linux", "macosx"):
@@ -331,101 +335,8 @@ class IDEApp(App):
     def share_code(self):
         Clipboard.copy(self.editor.text)
         self.show("Code copied\n")
-class IDEApp(App):
-    def build(self):
-        if platform in ("win", "linux", "macosx"):
-            Window.size = (400, 600)
-        Window.clearcolor = (0.1, 0.1, 0.1, 1)
-        Window.softinput_mode = "below_target"
-        self.q = queue.Queue(maxsize=500)
-        self.term_q = queue.Queue(maxsize=500)
-        self.stop_flag = threading.Event()
-        self.thread = self.proc = self.mode = None
-        self.log = []
-        self.term_log = []
-        self.dirty = self.auto_save = False
-        self.font_label, self.theme = "Roboto Mono", "Dark"
-        self.code_scheme, self.editor_scheme = "monokai", "Graphite"
-        self.saved_path = None
-        self.app_version = get_app_version()
 
-        root = self.main_box = BoxLayout(orientation="vertical", padding=0, spacing=dp(2))
-
-        top = BoxLayout(size_hint_y=None, height=dp(52))
-        top.add_widget(self.icon_button("menu", "Menu", self.open_menu))
-        self.name_box = TextInput(text="test.py", multiline=False, background_normal="", background_active="",
-                                  background_color=(0.12, 0.12, 0.12, 1), foreground_color=(1, 1, 1, 1),
-                                  cursor_color=(1, 1, 1, 1), padding=(dp(8), dp(12)))
-        top.add_widget(self.name_box)
-        top.add_widget(self.icon_button("new", "New", self.new))
-        top.add_widget(self.icon_button("open", "Open", self.open_file))
-        top.add_widget(self.icon_button("save", "Save", self.save))
-        self.run_button = self.icon_button("play", "Run", self.run_or_stop, tint=(0.35, 0.85, 0.45, 1))
-        top.add_widget(self.run_button)
-        root.add_widget(top)
-
-        self.editor = Editor(lexer=PythonLexer(), style_name="monokai", foreground_color=(1, 1, 1, 1),
-                             background_normal="", background_active="",
-                             background_color=(0.12, 0.12, 0.12, 1), cursor_color=(1, 1, 1, 1),
-                             font_size=sp(14), size_hint_y=0.65,
-                             text='print("أهلا بك في DF Python")\n')
-        root.add_widget(self.editor)
-        self.editor.bind(text=self.update_font)
-        self.editor.bind(text=self.mark_dirty)
-        Clock.schedule_interval(self.auto_save_tick, 3)
-        self.update_font()
-
-        bar = BoxLayout(size_hint_x=None)
-        bar.bind(minimum_width=bar.setter("width"))
-        for symbol in ["TAB", ":", "(", ")", "[", "]", '"', "'", "=", "#", "_"]:
-            bar.add_widget(Btn(text=symbol, size_hint_x=None, width=dp(38), on_release=self.add_symbol))
-        bar_scroll = ScrollView(size_hint_y=None, height=dp(34), do_scroll_y=False, bar_width=0)
-        bar_scroll.add_widget(bar)
-        root.add_widget(bar_scroll)
-
-        self.output = Label(markup=True, font_name=FONT, size_hint_y=None,
-                            halign="left", valign="top")
-        self.output.bind(width=lambda w, v: setattr(w, "text_size", (v, None)),
-                         texture_size=lambda w, v: setattr(w, "height", v[1]))
-        out_scroll = self.out_scroll = ScrollView(size_hint_y=0.35)
-        out_scroll.add_widget(self.output)
-        root.add_widget(out_scroll)
-
-        Clock.schedule_interval(self.update_output, 0.1)
-        return root
-
-    def tool_button(self, text, action, **kwargs):
-        return Btn(text=text, halign="center", font_size=sp(11), size_hint_x=None,
-                   width=dp(54), on_release=lambda *a: action(), **kwargs)
-
-    def icon_button(self, shape, title, action, **kwargs):
-        return IconButton(shape, title, size_hint_x=None, width=dp(46),
-                          on_release=lambda *a: action(), **kwargs)
-
-    def apply_look(self):
-        Window.clearcolor = THEMES[self.theme]
-        white = self.editor_scheme == "White"
-        self.editor.ink = (0.1, 0.1, 0.1, 1) if white else (1, 1, 1, 1)
-        self.editor.cursor_color = self.editor.ink
-        self.editor.style_name = "friendly" if white else self.code_scheme
-        self.editor.background_color = BACKGROUNDS[self.editor_scheme]
-        self.update_font()
-        self.redraw_editor()
-
-    def check_code(self):
-        try:
-            compile(self.editor.text, self.name_box.text, "exec")
-            self.show("No syntax errors\n")
-        except (SyntaxError, ValueError) as error:
-            self.show("Line %s: %s\n" % (getattr(error, "lineno", "?"), getattr(error, "msg", error)), "FF5555")
-
-    def count_code(self):
-        self.show("Lines: %d   Characters: %d\n" % (len(self.editor.text.split("\n")), len(self.editor.text)))
-
-    def share_code(self):
-        Clipboard.copy(self.editor.text)
-        self.show("Code copied\n")
-            def open_menu(self):
+    def open_menu(self):
         menu = ModalView(size_hint=(0.88, 1), pos_hint={"x": 0}, background="", background_color=(0, 0, 0, 0))
         root = paint(BoxLayout(orientation="vertical", spacing=dp(8), padding=(0, dp(10))), BG, 0)
         grey = (0.68, 0.71, 0.77, 1)
@@ -542,6 +453,7 @@ class IDEApp(App):
         show_tab("Settings")
         menu.add_widget(root)
         menu.open()
+
     def set_colors(self, on):
         self.editor.lexer = PythonLexer() if on else TextLexer()
         self.redraw_editor()
@@ -645,6 +557,7 @@ class IDEApp(App):
         modal.add_widget(root)
         modal.open()
         show_term("--- %s Ready ---\n" % title_txt, "35D9B8")
+
     def busy(self):
         return (self.thread and self.thread.is_alive()) or (self.proc and self.proc.poll() is None)
 
@@ -730,118 +643,4 @@ class IDEApp(App):
     def path(self):
         return os.path.join(self.folder, os.path.basename(self.name_box.text.strip()))
 
-    def remember(self, path):
-        try:
-            with open(os.path.join(self.user_data_dir, "last.txt"), "w", encoding="utf-8") as f:
-                f.write(path)
-        except OSError:
-            pass
-
-    def save(self, quiet=False):
-        try:
-            path = self.path()
-            with open(path, "w", encoding="utf-8") as f:
-                f.write(self.editor.text)
-            self.remember(path)
-            self.dirty, self.saved_path = False, path
-            if not quiet:
-                self.show("Saved: %s\n" % path)
-        except OSError as error:
-            self.show("Error: %s\n" % error, "FF5555")
-
-    def load(self, path):
-        try:
-            with open(path, encoding="utf-8") as f:
-                self.editor.text = f.read()
-        except (OSError, ValueError) as error:
-            self.show("Error: %s\n" % error, "FF5555")
-            return
-        self.folder, self.name_box.text = os.path.split(path)
-        self.dirty, self.saved_path = False, path
-        self.remember(path)
-
-    def open_file(self):
-        window = ModalView(size_hint=(0.95, 0.9))
-        box = BoxLayout(orientation="vertical", padding=dp(4), spacing=dp(4))
-        chooser = FileChooserListView(
-            path=self.user_data_dir,
-            filters=[lambda folder, name: name.endswith((".py", ".txt"))
-                     and os.path.basename(name) not in ("_run.py", "last.txt")])
-
-        def open_selected(*args):
-            if chooser.selection:
-                self.load(chooser.selection[0])
-                window.dismiss()
-
-        def go(folder):
-            chooser.path = folder
-
-        places = BoxLayout(size_hint_y=None, height=dp(40))
-        places.add_widget(Btn(text="My saved files", on_release=lambda b: go(self.user_data_dir)))
-        places.add_widget(Btn(text="This device", on_release=lambda b: go(os.path.expanduser("~"))))
-        places.add_widget(Btn(text="App folder",
-                              on_release=lambda b: go(os.path.dirname(os.path.abspath(__file__)))))
-        buttons = BoxLayout(size_hint_y=None, height=dp(44))
-        buttons.add_widget(Btn(text="Cancel", on_release=lambda b: window.dismiss()))
-        buttons.add_widget(Btn(text="Open", color=(0.16, 0.55, 0.33, 1), on_release=open_selected))
-        for widget in (places, chooser, buttons):
-            box.add_widget(widget)
-        window.add_widget(box)
-        window.open()
-
-    def new(self):
-        self.saved_path = None
-        self.editor.text = ""
-        self.folder = self.user_data_dir
-        self.name_box.text = "new.py"
-
-    def run_or_stop(self):
-        if self.busy():
-            self.stop_flag.set()
-            self.kill_process()
-            self.show("\nStopped\n", "FF5555")
-            return
-        self.clear()
-        self.stop_flag.clear()
-        if platform in ("win", "linux", "macosx"):
-            script = os.path.join(self.user_data_dir, "_run.py")
-            with open(script, "w", encoding="utf-8") as f:
-                f.write(self.editor.text)
-            self.start_process([sys.executable, script])
-        else:
-            self.thread = threading.Thread(target=self.execute, args=(self.editor.text,), daemon=True)
-            self.thread.start()
-
-    def tracer(self, frame, event, arg):
-        if self.stop_flag.is_set():
-            raise StopCode()
-        return self.tracer
-
-    def execute(self, code):
-        def no_input(*args):
-            raise RuntimeError("input() is not supported in this version yet")
-        try:
-            with redirect_stdout(Writer(self.q)):
-                compiled = compile(code, "<code>", "exec")
-                sys.settrace(self.tracer)
-                exec(compiled, {"__name__": "__main__", "input": no_input})
-        except StopCode:
-            self.q.put(("\nStopped\n", "FF5555"))
-        except BaseException:
-            sys.settrace(None)
-            self.q.put((traceback.format_exc(), "FF5555"))
-        finally:
-            sys.settrace(None)
-
-    def update_output(self, dt):
-        for _ in range(50):
-            if self.q.empty():
-                break
-            self.show(*self.q.get())
-        shape, title = ("stop", "Stop") if self.busy() else ("play", "Run")
-        if self.run_button.shape != shape:
-            self.run_button.label.text = title
-            self.run_button.set_look(shape=shape)
-
-if __name__ == "__main__":
-    IDEApp().run()
+    def remember(self
