@@ -399,6 +399,13 @@ class IDEApp(App):
         editor_row = BoxLayout()
         editor_row.add_widget(LineNumbers(self.editor))
         editor_row.add_widget(self.editor)
+        self.docs, self.current, self.confirm_close = [{}], 0, None
+        self.doc_bar = BoxLayout(size_hint_x=None)
+        self.doc_bar.bind(minimum_width=self.doc_bar.setter("width"))
+        doc_scroll = ScrollView(size_hint_y=None, height=dp(34), do_scroll_y=False, bar_width=0)
+        doc_scroll.add_widget(self.doc_bar)
+        self.name_box.bind(focus=lambda w, focused: focused or self.refresh_tabs())
+        root.add_widget(doc_scroll)
         root.add_widget(editor_row)
         self.editor.use_bubble = self.editor.use_handles = False
         self.editor.bind(text=lambda *a: self.font_later())
@@ -409,7 +416,7 @@ class IDEApp(App):
 
         bar = BoxLayout(size_hint_x=None)
         bar.bind(minimum_width=bar.setter("width"))
-        for symbol in ["PASTE", "ALL", "TAB", ":", "(", ")", "[", "]", '"', "'", "=", "#", "_"]:
+        for symbol in ["\u25c0", "\u25b6", "PASTE", "ALL", "TAB", ":", "(", ")", "[", "]", '"', "'", "=", "#", "_"]:
             bar.add_widget(Btn(text=symbol, size_hint_x=None, width=dp(58 if len(symbol) > 2 else 38),
                                font_size=dp(13), on_release=self.add_symbol))
         bar_scroll = ScrollView(size_hint_y=None, height=dp(34), do_scroll_y=False, bar_width=0)
@@ -421,7 +428,7 @@ class IDEApp(App):
                                background_normal="", background_active="")
         self.console.on_command = self.send_command
         self.need_prompt = False
-        self.editor_views = [top, editor_row, bar_scroll]
+        self.editor_views = [top, doc_scroll, editor_row, bar_scroll]
         self.screen_title = Label(font_name=FONT, font_size=dp(15))
         self.screen_bar = BoxLayout(size_hint_y=None, height=dp(48), spacing=dp(2))
         self.screen_bar.add_widget(Btn(text="\u2716 Close", size_hint_x=None, width=dp(84),
@@ -678,6 +685,7 @@ class IDEApp(App):
             return
         self.dirty, self.saved_path = False, path
         self.remember(path)
+        self.refresh_tabs()
 
     def redraw_editor(self):
         # Kivy keeps old drawings of the lines, so throw them away
@@ -822,6 +830,12 @@ class IDEApp(App):
         self.console.locked = 0
 
     def add_symbol(self, button):
+        if button.text in ("\u25c0", "\u25b6"):
+            # slide the code sideways, the selection stays
+            step = dp(100) if button.text == "\u25b6" else -dp(100)
+            self.editor.scroll_x = max(0, self.editor.scroll_x + step)
+            self.editor._trigger_update_graphics()
+            return
         if button.text == "PASTE":
             self.editor.delete_selection()
             self.editor.insert_text(Clipboard.paste())
@@ -853,6 +867,8 @@ class IDEApp(App):
         except OSError:
             pass
         self.apply_look()
+        self.docs = [dict(folder=self.folder, name=self.name_box.text, text="", saved=None, dirty=False)]
+        self.refresh_tabs()
         if platform == "android":
             # installed libraries come first, even if the app has another version
             sys.path.insert(0, self.packages_dir())
@@ -891,22 +907,108 @@ class IDEApp(App):
                 f.write(self.editor.text)
             self.remember(path)
             self.dirty, self.saved_path = False, path
+            self.refresh_tabs()
             if not quiet:
                 self.show("Saved: %s\n" % path)
         except OSError as error:
             self.set_mode("output")
             self.show("Error: %s\n" % error, "FF5555")
 
+    def free_name(self):
+        used = {doc.get("name") for doc in self.docs}
+        name, number = "new.py", 1
+        while name in used or os.path.exists(os.path.join(self.user_data_dir, name)):
+            name, number = "new%d.py" % number, number + 1
+        return name
+
+    def store(self):
+        self.auto_save_tick(0)
+        self.docs[self.current] = dict(folder=self.folder, name=self.name_box.text, text=self.editor.text,
+                                       saved=self.saved_path, dirty=self.dirty)
+
+    def restore(self, index):
+        self.current, self.confirm_close = index, None
+        doc = self.docs[index]
+        self.folder, self.name_box.text, self.saved_path = doc["folder"], doc["name"], doc["saved"]
+        self.editor.text = doc["text"]
+        self.editor.cursor = (0, 0)
+        self.dirty = doc["dirty"]
+        self.refresh_tabs()
+
+    def switch(self, index):
+        if index != self.current:
+            self.store()
+            self.restore(index)
+
+    def blank(self):
+        return dict(folder=self.user_data_dir, name=self.free_name(), text="", saved=None, dirty=False)
+
+    def refresh_tabs(self):
+        self.doc_bar.clear_widgets()
+        for i, doc in enumerate(self.docs):
+            active = i == self.current
+            name = self.name_box.text if active else doc["name"]
+            color = (0.2, 0.4, 0.38, 1) if active else (0.17, 0.17, 0.17, 1)
+            self.doc_bar.add_widget(Btn(text=ar(name), color=color, size_hint_x=None, width=dp(100), shorten=True,
+                                        on_release=lambda b, n=i: self.switch(n)))
+            self.doc_bar.add_widget(Btn(text="?" if self.confirm_close == i else "\u2716", color=color,
+                                        size_hint_x=None, width=dp(30),
+                                        on_release=lambda b, n=i: self.close_tab(n)))
+
+    def close_tab(self, index, ask=True):
+        if index == self.current:
+            self.store()
+        doc = self.docs[index]
+        # unsaved work needs a second tap
+        if ask and doc.get("dirty") and doc.get("text", "").strip() and self.confirm_close != index:
+            self.confirm_close = index
+            self.refresh_tabs()
+            return
+        del self.docs[index]
+        if not self.docs:
+            self.current = 0
+            self.docs = [self.blank()]
+            self.restore(0)
+        elif index == self.current:
+            self.restore(min(index, len(self.docs) - 1))
+        else:
+            self.current -= index < self.current
+            self.confirm_close = None
+            self.refresh_tabs()
+
     def load(self, path):
+        self.store()
+        for i, doc in enumerate(self.docs):
+            if doc.get("saved") == path:
+                self.restore(i)
+                return
         try:
             with open(path, encoding="utf-8") as f:
-                self.editor.text = f.read()
+                text = f.read()
         except (OSError, ValueError) as error:
             self.show("Error: %s\n" % error, "FF5555")
             return
-        self.folder, self.name_box.text = os.path.split(path)
-        self.dirty, self.saved_path = False, path
+        folder, name = os.path.split(path)
+        doc = dict(folder=folder, name=name, text=text, saved=path, dirty=False)
+        if self.editor.text.strip() or self.saved_path:
+            self.docs.append(doc)
+            self.restore(len(self.docs) - 1)
+        else:
+            self.docs[self.current] = doc
+            self.restore(self.current)
         self.remember(path)
+
+    def delete_file(self, path):
+        # only files made in this app
+        if os.path.dirname(os.path.abspath(path)) != os.path.abspath(self.user_data_dir):
+            return False
+        os.remove(path)
+        self.store()
+        for i, doc in enumerate(self.docs):
+            if doc.get("saved") == path:
+                self.close_tab(i, ask=False)
+                break
+        return True
 
     def open_file(self):
         window = ModalView(size_hint=(0.95, 0.9))
@@ -930,6 +1032,19 @@ class IDEApp(App):
         places.add_widget(Btn(text="App folder",
                               on_release=lambda b: go(os.path.dirname(os.path.abspath(__file__)))))
         buttons = BoxLayout(size_hint_y=None, height=dp(44))
+        def delete_selected(button):
+            if not chooser.selection:
+                return
+            if button.text != "Sure?":
+                button.text = "Sure?"
+            elif self.delete_file(chooser.selection[0]):
+                button.text = "Delete"
+                chooser.selection = []
+                chooser._update_files()
+            else:
+                button.text = "Not allowed"
+
+        buttons.add_widget(Btn(text="Delete", color=(0.55, 0.2, 0.2, 1), on_release=delete_selected))
         buttons.add_widget(Btn(text="Cancel", on_release=lambda b: window.dismiss()))
         buttons.add_widget(Btn(text="Open", color=(0.16, 0.55, 0.33, 1), on_release=open_selected))
         for widget in (places, chooser, buttons):
@@ -938,10 +1053,9 @@ class IDEApp(App):
         window.open()
 
     def new(self):
-        self.saved_path = None
-        self.editor.text = ""
-        self.folder = self.user_data_dir
-        self.name_box.text = "new.py"
+        self.store()
+        self.docs.append(self.blank())
+        self.restore(len(self.docs) - 1)
 
     def run_or_stop(self):
         if self.running and not self.service_alive():
@@ -960,7 +1074,9 @@ class IDEApp(App):
                 f.write(self.editor.text)
             self.start_process([sys.executable, script])
         else:
-            self.start_service()
+            self.show("Starting...\n")
+            # draw the output screen first, then start the service
+            Clock.schedule_once(lambda dt: self.start_service(), 0.05)
 
     def data_file(self, name):
         return os.path.join(self.user_data_dir, name)
