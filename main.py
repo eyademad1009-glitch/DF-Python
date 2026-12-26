@@ -16,7 +16,7 @@ from kivy.config import Config
 from kivy.utils import platform
 if platform in ("win", "linux", "macosx"):
     Config.set("input", "mouse", "mouse,disable_multitouch")
-Config.set("graphics", "maxfps", "40")  # lighter on weak phones
+Config.set("graphics", "maxfps", "60")
 
 import arabic_reshaper
 from bidi.algorithm import get_display
@@ -56,6 +56,7 @@ def ar(text):
 
 class Btn(Button):
     def __init__(self, color=(0.17, 0.17, 0.17, 1), **kwargs):
+        kwargs.setdefault("font_size", dp(13))
         super().__init__(background_normal="", background_down="",
                          background_color=(0, 0, 0, 0), font_name=FONT, **kwargs)
         with self.canvas.before:
@@ -214,6 +215,11 @@ class Console(CommandInput):
     locked = 0  # everything before this was printed and cannot be edited
     on_command = None
 
+    def on_touch_down(self, touch):
+        if self.collide_point(*touch.pos) and not touch.is_double_tap:
+            self.cancel_selection()
+        return super().on_touch_down(touch)
+
     def insert_text(self, substring, from_undo=False):
         if self.readonly:
             return
@@ -245,6 +251,15 @@ class Console(CommandInput):
         self.cursor = self.get_cursor_from_index(len(self.text))
 
 
+def clean_paste(text):
+    text = re.sub("\r+\n", "\n", text).replace("\r", "\n")
+    lines = text.split("\n")
+    # every second line empty means the clipboard doubled the line breaks
+    if len(lines) > 6 and not any(line.strip() for line in lines[1::2]):
+        text = "\n".join(lines[::2])
+    return text
+
+
 class Editor(CodeInput):
     auto_indent = True
 
@@ -267,7 +282,7 @@ class Editor(CodeInput):
 
     # Auto indent after ":"
     def insert_text(self, substring, from_undo=False):
-        substring = substring.replace("\r\n", "\n").replace("\r", "\n")
+        substring = clean_paste(substring)
         substring = substring.replace("\u2028", "\n").replace("\xa0", " ")
         if len(substring) > 1 and "\n" in substring:
             substring = substring.lstrip("\n").replace("\t", "    ")
@@ -350,6 +365,7 @@ class IDEApp(App):
             Window.size = (400, 600)  # preview it like a phone
         Window.clearcolor = (0.1, 0.1, 0.1, 1)
         Window.softinput_mode = ""
+        self.navigation_bar = 0
         if platform == "android":
             Clock.schedule_interval(self.fit_keyboard, 0.3)
         self.q = queue.Queue(maxsize=500)
@@ -376,7 +392,7 @@ class IDEApp(App):
         top.add_widget(self.run_button)
         root.add_widget(top)
 
-        self.editor = Editor(lexer=PythonLexer(), style_name="monokai", foreground_color=(1, 1, 1, 1),
+        self.editor = Editor(lexer=TextLexer() if platform == "android" else PythonLexer(), style_name="monokai", foreground_color=(1, 1, 1, 1),
                              background_normal="", background_active="",
                              background_color=(0.12, 0.12, 0.12, 1), cursor_color=(1, 1, 1, 1),
                              font_size=dp(14), do_wrap=False, keyboard_suggestions=False)
@@ -385,9 +401,10 @@ class IDEApp(App):
         editor_row.add_widget(self.editor)
         root.add_widget(editor_row)
         self.editor.use_bubble = self.editor.use_handles = False
-        self.editor.bind(text=self.update_font)
+        self.editor.bind(text=lambda *a: self.font_later())
         self.editor.bind(text=self.mark_dirty)
         Clock.schedule_interval(self.auto_save_tick, 3)
+        self.font_later = Clock.create_trigger(self.update_font, 0.6)
         self.update_font()
 
         bar = BoxLayout(size_hint_x=None)
@@ -400,6 +417,7 @@ class IDEApp(App):
         root.add_widget(bar_scroll)
 
         self.console = Console(font_name=FONT, font_size=dp(14), readonly=True, keyboard_suggestions=False,
+                               use_handles=False, use_bubble=False,
                                background_normal="", background_active="")
         self.console.on_command = self.send_command
         self.need_prompt = False
@@ -409,6 +427,9 @@ class IDEApp(App):
         self.screen_bar.add_widget(Btn(text="\u2716 Close", size_hint_x=None, width=dp(84),
                                        color=(0.55, 0.2, 0.2, 1), on_release=lambda b: self.set_mode(None)))
         self.screen_bar.add_widget(self.screen_title)
+        self.screen_bar.add_widget(Btn(text="Copy", size_hint_x=None, width=dp(60),
+                                       on_release=lambda b: Clipboard.copy(
+                                           self.console.selection_text or self.console.text)))
         self.screen_bar.add_widget(Btn(text="\u25a0 Stop", size_hint_x=None, width=dp(72), font_size=dp(13),
                                        on_release=lambda b: self.stop_running()))
         self.screen_bar.add_widget(Btn(text="Libraries", size_hint_x=None, width=dp(92), font_size=dp(13),
@@ -425,10 +446,28 @@ class IDEApp(App):
         return IconButton(shape, title, size_hint_x=None, width=dp(46),
                           on_release=lambda *a: action(), **kwargs)
 
+    def covered_bottom(self):
+        from jnius import autoclass
+        view = autoclass("org.kivy.android.PythonActivity").mActivity.getWindow().getDecorView()
+        frame = autoclass("android.graphics.Rect")()
+        view.getWindowVisibleDisplayFrame(frame)
+        return view.getRootView().getHeight() - frame.bottom
+
     def fit_keyboard(self, dt):
-        height = Window.keyboard_height
+        covered = self.covered_bottom()
+        if covered < dp(120):
+            self.navigation_bar, height = covered, 0  # no keyboard
+        else:
+            height = covered - self.navigation_bar
         if self.main_box.padding[3] != height:
             self.main_box.padding = [0, 0, 0, height]
+            Clock.schedule_once(self.show_cursor, 0.1)
+
+    def show_cursor(self, dt):
+        box = self.console if self.mode else self.editor
+        place = box.cursor
+        box.cursor = (0, 0)
+        box.cursor = place
 
     def apply_look(self):
         Window.clearcolor = THEMES[self.theme]
@@ -820,6 +859,8 @@ class IDEApp(App):
             # code that was still running when the app was closed
             if os.path.exists(self.data_file("run.log")) and not os.path.exists(self.data_file("run.done")):
                 self.running = self.service_alive()
+                if self.running:
+                    self.set_mode("output")
         try:
             with open(os.path.join(self.user_data_dir, "autosave.txt")) as f:
                 self.auto_save = f.read() == "1"
