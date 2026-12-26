@@ -4,6 +4,7 @@ import re
 import sys
 import queue
 import threading
+import time
 import subprocess
 import traceback
 from contextlib import redirect_stderr, redirect_stdout
@@ -12,6 +13,7 @@ from kivy.config import Config
 
 # no red dots on right click
 Config.set("input", "mouse", "mouse,disable_multitouch")
+Config.set("graphics", "maxfps", "40")  # lighter on weak phones
 
 import arabic_reshaper
 from bidi.algorithm import get_display
@@ -46,7 +48,7 @@ def ar(text):
     # join Arabic letters and put them right-to-left
     if not ARABIC.search(text):
         return text
-    return get_display(arabic_reshaper.reshape(text))
+    return get_display(arabic_reshaper.reshape(text), base_dir="L")
 
 
 class Btn(Button):
@@ -276,12 +278,12 @@ class Editor(CodeInput):
 class LineNumbers(Widget):
     def __init__(self, editor, **kwargs):
         super().__init__(size_hint_x=None, width=dp(36), **kwargs)
-        self.editor, self.state = editor, None
-        Clock.schedule_interval(self.refresh, 1 / 15)
+        self.editor, self.state, self.cache = editor, None, {}
+        Clock.schedule_interval(self.refresh, 1 / 8)
 
     def refresh(self, dt):
         e = self.editor
-        count = e.text.count("\n") + 1
+        count = len(e._lines)
         state = (count, e.scroll_y, e.top, self.right, self.y, e.line_height, e.font_size)
         if state == self.state:  # nothing moved, draw nothing
             return
@@ -296,9 +298,12 @@ class LineNumbers(Widget):
                     break
                 if y + e.line_height > self.top + 1:
                     continue
-                label = CoreLabel(text=str(i + 1), font_size=e.font_size * 0.85)
-                label.refresh()
-                texture = label.texture
+                key = (i, e.font_size)
+                texture = self.cache.get(key)
+                if texture is None:
+                    label = CoreLabel(text=str(i + 1), font_size=e.font_size * 0.85)
+                    label.refresh()
+                    texture = self.cache[key] = label.texture
                 Rectangle(texture=texture, size=texture.size,
                           pos=(self.right - texture.width - dp(4), y + (e.line_height - texture.height) / 2))
 
@@ -345,7 +350,7 @@ class IDEApp(App):
         self.font_label, self.theme = "Roboto Mono", "Dark"
         self.code_scheme, self.editor_scheme = "monokai", "Graphite"
         self.saved_path = None
-        self.running, self.log_position = False, 0
+        self.running, self.log_position, self.started = False, 0, 0
 
         root = self.main_box = BoxLayout(orientation="vertical", padding=0, spacing=dp(2))
 
@@ -373,7 +378,7 @@ class IDEApp(App):
         self.editor.use_bubble = self.editor.use_handles = False
         self.editor.bind(text=self.update_font)
         self.editor.bind(text=self.mark_dirty)
-        Clock.schedule_interval(self.auto_save_tick, 1)
+        Clock.schedule_interval(self.auto_save_tick, 3)
         self.update_font()
 
         bar = BoxLayout(size_hint_x=None)
@@ -400,7 +405,7 @@ class IDEApp(App):
         self.screen_bar.add_widget(Btn(text="Libraries", size_hint_x=None, width=dp(92), font_size=dp(13),
                                        on_release=lambda b: self.show_libraries()))
 
-        Clock.schedule_interval(self.update_output, 0.1)
+        Clock.schedule_interval(self.update_output, 0.2)
         return root
 
     def tool_button(self, text, action, **kwargs):
@@ -805,7 +810,7 @@ class IDEApp(App):
             sys.path.insert(0, self.packages_dir())
             # code that was still running when the app was closed
             if os.path.exists(self.data_file("run.log")) and not os.path.exists(self.data_file("run.done")):
-                self.running = True
+                self.running = self.service_alive()
         try:
             with open(os.path.join(self.user_data_dir, "autosave.txt")) as f:
                 self.auto_save = f.read() == "1"
@@ -889,6 +894,8 @@ class IDEApp(App):
         self.name_box.text = "new.py"
 
     def run_or_stop(self):
+        if self.running and not self.service_alive():
+            self.running = False
         if self.busy():
             self.stop_running()
             self.set_mode("output")
@@ -922,6 +929,15 @@ class IDEApp(App):
         service, activity = self.runner()
         service.start(activity, self.user_data_dir)
         self.running, self.log_position = True, 0
+        self.started = time.time()
+
+    def service_alive(self):
+        from jnius import autoclass
+        activity = self.runner()[1]
+        context = autoclass("android.content.Context")
+        services = activity.getSystemService(context.ACTIVITY_SERVICE).getRunningServices(100)
+        return any(services.get(i).service.getClassName().endswith("ServiceRunner")
+                   for i in range(services.size()))
 
     def read_log(self):
         done = os.path.exists(self.data_file("run.done"))
@@ -936,6 +952,9 @@ class IDEApp(App):
             self.show(text)
         elif done:
             self.running = False
+        elif time.time() - self.started > 8 and not self.service_alive():
+            self.running = False
+            self.show("The background service stopped or did not start\n")
 
     def update_output(self, dt):
         for _ in range(50):
