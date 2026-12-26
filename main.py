@@ -12,7 +12,10 @@ from contextlib import redirect_stderr, redirect_stdout
 from kivy.config import Config
 
 # no red dots on right click
-Config.set("input", "mouse", "mouse,disable_multitouch")
+# desktop only: on a phone this line makes every touch count twice
+from kivy.utils import platform
+if platform in ("win", "linux", "macosx"):
+    Config.set("input", "mouse", "mouse,disable_multitouch")
 Config.set("graphics", "maxfps", "40")  # lighter on weak phones
 
 import arabic_reshaper
@@ -251,6 +254,12 @@ class Editor(CodeInput):
             return arabic_texture(self, text)
         return super()._create_line_label(text, hint)
 
+    def show_start(self, dt):
+        # after a big paste, jump to the top and draw the lines again
+        self.cursor = (0, 0)
+        self.scroll_x = self.scroll_y = 0
+        self._refresh_text(self.text)
+
     def do_backspace(self, from_undo=False, mode="bkspc"):
         if self.selection_text:
             return self.delete_selection()
@@ -264,7 +273,7 @@ class Editor(CodeInput):
             substring = substring.lstrip("\n").replace("\t", "    ")
             start = self.cursor_index()
             self.text = self.text[:start] + substring + self.text[start:]
-            self.cursor = self.get_cursor_from_index(start + len(substring))
+            Clock.schedule_once(self.show_start, 0.1)
             return
         if substring == "\n" and self.auto_indent:
             line = self.text[:self.cursor_index()].split("\n")[-1]
