@@ -269,6 +269,23 @@ class Editor(CodeInput):
             return arabic_texture(self, text)
         return super()._create_line_label(text, hint)
 
+    # swipe left or right to see the rest of a long line
+    def on_touch_move(self, touch):
+        if touch.grab_current is self:
+            dx, dy = touch.x - touch.ox, touch.y - touch.oy
+            if "slide" not in touch.ud and max(abs(dx), abs(dy)) > dp(10):
+                touch.ud["slide"] = abs(dx) > abs(dy)
+                if touch.ud["slide"]:
+                    self.cancel_selection()
+                    touch.ud["start_x"] = self.scroll_x
+            if touch.ud.get("slide"):
+                widest = max((t.width for t in self._lines_labels if t), default=0)
+                limit = max(0, widest - self.width + dp(60))
+                self.scroll_x = min(limit, max(0, touch.ud["start_x"] - dx))
+                self._trigger_update_graphics()
+                return True
+        return super().on_touch_move(touch)
+
     def show_start(self, dt):
         # after a big paste, jump to the top and draw the lines again
         self.cursor = (0, 0)
@@ -316,16 +333,22 @@ class LineNumbers(Widget):
         self.canvas.clear()
         with self.canvas:
             Color(0.5, 0.52, 0.58, 1)
-            for i in range(max(0, int(e.scroll_y // step)), count):
+            number = 0
+            for i in range(count):
+                # flag 1 marks a row that starts after a real line break
+                starts_line = i == 0 or (i < len(e._lines_flags) and e._lines_flags[i] & 1)
+                number += bool(starts_line)
+                if not starts_line or i < int(e.scroll_y // step):
+                    continue
                 y = e.top - e.padding[1] - (i + 1) * step + e.scroll_y
                 if y < self.y:
                     break
                 if y + e.line_height > self.top + 1:
                     continue
-                key = (i, e.font_size)
+                key = (number, e.font_size)
                 texture = self.cache.get(key)
                 if texture is None:
-                    label = CoreLabel(text=str(i + 1), font_size=e.font_size * 0.85)
+                    label = CoreLabel(text=str(number), font_size=e.font_size * 0.85)
                     label.refresh()
                     texture = self.cache[key] = label.texture
                 Rectangle(texture=texture, size=texture.size,
@@ -407,7 +430,7 @@ class IDEApp(App):
         self.name_box.bind(focus=lambda w, focused: focused or self.refresh_tabs())
         root.add_widget(doc_scroll)
         root.add_widget(editor_row)
-        self.editor.use_bubble = self.editor.use_handles = False
+        self.editor.use_bubble = self.editor.use_handles = platform == "android"
         self.editor.bind(text=lambda *a: self.font_later())
         self.editor.bind(text=self.mark_dirty)
         Clock.schedule_interval(self.auto_save_tick, 3)
@@ -416,7 +439,7 @@ class IDEApp(App):
 
         bar = BoxLayout(size_hint_x=None)
         bar.bind(minimum_width=bar.setter("width"))
-        for symbol in ["\u25c0", "\u25b6", "PASTE", "ALL", "TAB", ":", "(", ")", "[", "]", '"', "'", "=", "#", "_"]:
+        for symbol in ["PASTE", "ALL", "TAB", ":", "(", ")", "[", "]", '"', "'", "=", "#", "_"]:
             bar.add_widget(Btn(text=symbol, size_hint_x=None, width=dp(58 if len(symbol) > 2 else 38),
                                font_size=dp(13), on_release=self.add_symbol))
         bar_scroll = ScrollView(size_hint_y=None, height=dp(34), do_scroll_y=False, bar_width=0)
@@ -830,12 +853,6 @@ class IDEApp(App):
         self.console.locked = 0
 
     def add_symbol(self, button):
-        if button.text in ("\u25c0", "\u25b6"):
-            # slide the code sideways, the selection stays
-            step = dp(100) if button.text == "\u25b6" else -dp(100)
-            self.editor.scroll_x = max(0, self.editor.scroll_x + step)
-            self.editor._trigger_update_graphics()
-            return
         if button.text == "PASTE":
             self.editor.delete_selection()
             self.editor.insert_text(Clipboard.paste())
