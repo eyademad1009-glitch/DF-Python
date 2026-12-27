@@ -1,10 +1,10 @@
 [app]
-title = DF Python 0.7
+title = DF Python
 package.name = dfpython
 package.domain = org.df
 source.dir = .
 source.include_exts = py
-version = 0.7
+version = 0.8
 requirements = python3==3.11.5,hostpython3==3.11.5,kivy==2.3.0,pygments,arabic-reshaper,python-bidi==0.4.2,six,requests,urllib3,idna,certifi,charset-normalizer,openssl,pip
 orientation = portrait
 fullscreen = 0
