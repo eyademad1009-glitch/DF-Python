@@ -282,6 +282,8 @@ class Editor(CodeInput):
                 widest = max((t.width for t in self._lines_labels if t), default=0)
                 limit = max(0, widest - self.width + dp(60))
                 self.scroll_x = min(limit, max(0, touch.ud["start_x"] - dx))
+                # keep the cursor on screen, or the view jumps back to it
+                self.cursor = self.get_cursor_from_xy(touch.x, touch.y)
                 self._trigger_update_graphics()
                 return True
         return super().on_touch_move(touch)
@@ -380,8 +382,11 @@ if platform == "android":
     os.environ["SSL_CERT_FILE"] = certifi.where()
 
 
+VERSION = "0.7"
+
+
 class IDEApp(App):
-    title = "DF Python"
+    title = "DF Python " + VERSION
 
     def build(self):
         if platform in ("win", "linux", "macosx"):
@@ -623,7 +628,7 @@ class IDEApp(App):
                                                   lambda v: setattr(self.editor, "auto_indent", v)))
                 row("Code Colors", control=Toggle(not isinstance(self.editor.lexer, TextLexer), self.set_colors))
             else:
-                row("App", value="DF Python")
+                row("App", value="DF Python " + VERSION)
                 row("Python", value=sys.version.split()[0])
 
         def show_tab(name):
@@ -1045,7 +1050,7 @@ class IDEApp(App):
 
         places = BoxLayout(size_hint_y=None, height=dp(40))
         places.add_widget(Btn(text="My saved files", on_release=lambda b: go(self.user_data_dir)))
-        places.add_widget(Btn(text="This device", on_release=lambda b: go(os.path.expanduser("~"))))
+        places.add_widget(Btn(text="This device", on_release=lambda b: self.open_device(go, window)))
         places.add_widget(Btn(text="App folder",
                               on_release=lambda b: go(os.path.dirname(os.path.abspath(__file__)))))
         buttons = BoxLayout(size_hint_y=None, height=dp(44))
@@ -1068,6 +1073,28 @@ class IDEApp(App):
             box.add_widget(widget)
         window.add_widget(box)
         window.open()
+
+    def open_device(self, go, window):
+        if platform != "android":
+            go(os.path.expanduser("~"))
+            return
+        from jnius import autoclass
+        if autoclass("android.os.Build$VERSION").SDK_INT >= 30:
+            if not autoclass("android.os.Environment").isExternalStorageManager():
+                # Android 11 and newer: the person turns on "All files access" once
+                activity = autoclass("org.kivy.android.PythonActivity").mActivity
+                intent = autoclass("android.content.Intent")(
+                    "android.settings.MANAGE_APP_ALL_FILES_ACCESS_PERMISSION")
+                intent.setData(autoclass("android.net.Uri").parse("package:" + activity.getPackageName()))
+                window.dismiss()
+                activity.startActivity(intent)
+                return
+        else:
+            from android.permissions import Permission, check_permission, request_permissions
+            if not check_permission(Permission.READ_EXTERNAL_STORAGE):
+                request_permissions([Permission.READ_EXTERNAL_STORAGE, Permission.WRITE_EXTERNAL_STORAGE])
+                return
+        go("/storage/emulated/0")
 
     def new(self):
         self.store()
