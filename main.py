@@ -269,6 +269,18 @@ class Editor(CodeInput):
             return arabic_texture(self, text)
         return super()._create_line_label(text, hint)
 
+    held_x = None
+
+    def keep_view(self, *args):
+        if self.held_x is not None and abs(self.scroll_x - self.held_x) > 1:
+            self.scroll_x = self.held_x
+            self._trigger_update_graphics()
+
+    def on_touch_down(self, touch):
+        if self.collide_point(*touch.pos):
+            self.held_x = None  # a new touch lets the view move again
+        return super().on_touch_down(touch)
+
     # swipe left or right to see the rest of a long line
     def on_touch_move(self, touch):
         if touch.grab_current is self:
@@ -278,12 +290,15 @@ class Editor(CodeInput):
                 if touch.ud["slide"]:
                     self.cancel_selection()
                     touch.ud["start_x"] = self.scroll_x
+                    self.held_x = None
             if touch.ud.get("slide"):
                 widest = max((t.width for t in self._lines_labels if t), default=0)
-                limit = max(0, widest - self.width + dp(60))
+                limit = max(touch.ud["start_x"], widest - self.width + dp(60))
+                self.held_x = None
                 self.scroll_x = min(limit, max(0, touch.ud["start_x"] - dx))
                 # keep the cursor on screen, or the view jumps back to it
                 self.cursor = self.get_cursor_from_xy(touch.x, touch.y)
+                self.held_x = self.scroll_x = min(limit, max(0, touch.ud["start_x"] - dx))
                 self._trigger_update_graphics()
                 return True
         return super().on_touch_move(touch)
@@ -382,11 +397,11 @@ if platform == "android":
     os.environ["SSL_CERT_FILE"] = certifi.where()
 
 
-VERSION = "0.7"
+VERSION = "0.8"
 
 
 class IDEApp(App):
-    title = "DF Python " + VERSION
+    title = "DF Python"
 
     def build(self):
         if platform in ("win", "linux", "macosx"):
@@ -438,6 +453,9 @@ class IDEApp(App):
         self.editor.use_bubble = self.editor.use_handles = platform == "android"
         self.editor.bind(text=lambda *a: self.font_later())
         self.editor.bind(text=self.mark_dirty)
+        self.editor.bind(scroll_x=self.editor.keep_view)
+        # typing moves the view with the cursor again
+        self.editor.bind(text=lambda *a: setattr(self.editor, "held_x", None))
         Clock.schedule_interval(self.auto_save_tick, 3)
         self.font_later = Clock.create_trigger(self.update_font, 0.6)
         self.update_font()
