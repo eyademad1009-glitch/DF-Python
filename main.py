@@ -27,7 +27,7 @@ from kivy.clock import Clock
 from kivy.core.text import Label as CoreLabel
 from kivy.core.window import Window
 from kivy.graphics import Color, Ellipse, Line, Rectangle, RoundedRectangle, Triangle
-from kivy.uix.behaviors import ButtonBehavior
+from kivy.uix.behaviors import ButtonBehavior, FocusBehavior
 from kivy.uix.widget import Widget
 from kivy.metrics import dp, sp
 from kivy.uix.boxlayout import BoxLayout
@@ -262,6 +262,7 @@ def clean_paste(text):
 
 class Editor(CodeInput):
     auto_indent = True
+    enters = enter_time = enter_start = enter_end = 0
 
     # draw Arabic lines joined and right-to-left (the saved code is not changed)
     def _create_line_label(self, text, hint=False):
@@ -269,39 +270,37 @@ class Editor(CodeInput):
             return arabic_texture(self, text)
         return super()._create_line_label(text, hint)
 
-    held_x = None
-
-    def keep_view(self, *args):
-        if self.held_x is not None and abs(self.scroll_x - self.held_x) > 1:
-            self.scroll_x = self.held_x
-            self._trigger_update_graphics()
-
     def on_touch_down(self, touch):
-        if self.collide_point(*touch.pos):
-            self.held_x = None  # a new touch lets the view move again
-        return super().on_touch_down(touch)
+        if not self.collide_point(*touch.pos):
+            return super().on_touch_down(touch)
+        FocusBehavior.ignored_touch.append(touch)  # do not close the keyboard
+        touch.grab(self)
+        touch.ud["drag"] = [self.scroll_x, self.scroll_y, False]
+        return True
 
-    # swipe left or right to see the rest of a long line
     def on_touch_move(self, touch):
-        if touch.grab_current is self:
-            dx, dy = touch.x - touch.ox, touch.y - touch.oy
-            if "slide" not in touch.ud and max(abs(dx), abs(dy)) > dp(10):
-                touch.ud["slide"] = abs(dx) > abs(dy)
-                if touch.ud["slide"]:
-                    self.cancel_selection()
-                    touch.ud["start_x"] = self.scroll_x
-                    self.held_x = None
-            if touch.ud.get("slide"):
-                widest = max((t.width for t in self._lines_labels if t), default=0)
-                limit = max(touch.ud["start_x"], widest - self.width + dp(60))
-                self.held_x = None
-                self.scroll_x = min(limit, max(0, touch.ud["start_x"] - dx))
-                # keep the cursor on screen, or the view jumps back to it
-                self.cursor = self.get_cursor_from_xy(touch.x, touch.y)
-                self.held_x = self.scroll_x = min(limit, max(0, touch.ud["start_x"] - dx))
-                self._trigger_update_graphics()
-                return True
-        return super().on_touch_move(touch)
+        if touch.grab_current is not self or "drag" not in touch.ud:
+            return "drag" in touch.ud or super().on_touch_move(touch)
+        start = touch.ud["drag"]
+        dx, dy = touch.x - touch.ox, touch.y - touch.oy
+        if start[2] or max(abs(dx), abs(dy)) > dp(12):
+            start[2] = True
+            widest = max((t.width for t in self._lines_labels if t), default=0)
+            max_x = max(start[0], widest - self.width + dp(60))
+            max_y = max(start[1], self.minimum_height - self.height)
+            self.scroll_x = min(max_x, max(0, start[0] - dx))
+            self.scroll_y = min(max_y, max(0, start[1] + dy))
+            self._trigger_update_graphics()
+        return True
+
+    def on_touch_up(self, touch):
+        if touch.grab_current is not self or "drag" not in touch.ud:
+            return "drag" in touch.ud or super().on_touch_up(touch)
+        if not touch.ud["drag"][2]:  # a tap: let the text box handle it now
+            super().on_touch_down(touch)
+            super().on_touch_up(touch)
+        touch.ungrab(self)
+        return True
 
     def show_start(self, dt):
         # after a big paste, jump to the top and draw the lines again
@@ -317,12 +316,31 @@ class Editor(CodeInput):
     # Auto indent after ":"
     def insert_text(self, substring, from_undo=False):
         substring = clean_paste(substring)
+        # A keyboard paste first sends one Enter per line, then the text itself.
+        # Remember quick Enters, and remove them when that text arrives.
+        now = time.time()
+        if substring == "\n":
+            start = self.cursor_index()
+            if now - self.enter_time > 0.5 or start != self.enter_end:
+                self.enter_start, self.enters = start, 0
+            self.enters, self.enter_time = self.enters + 1, now
+        elif "\n" in substring and self.enters > 1 and now - self.enter_time < 1:
+            a, b = self.enter_start, self.enter_end
+            self.enters = 0
+            if not self.text[a:b].strip():
+                cursor = self.cursor_index()
+                self.text = self.text[:a] + self.text[b:]
+                self.cursor = self.get_cursor_from_index(cursor - (b - a) if cursor >= b else a)
         substring = substring.replace("\u2028", "\n").replace("\xa0", " ")
         if len(substring) > 1 and "\n" in substring:
-            substring = substring.lstrip("\n").replace("\t", "    ")
+            substring = substring.replace("\t", "    ")
             start = self.cursor_index()
             self.text = self.text[:start] + substring + self.text[start:]
-            Clock.schedule_once(self.show_start, 0.1)
+            # the next piece of the paste goes after this one
+            self.cursor = self.get_cursor_from_index(start + len(substring))
+            # wait until the last piece of the paste has arrived
+            Clock.unschedule(self.show_start)
+            Clock.schedule_once(self.show_start, 0.4)
             return
         if substring == "\n" and self.auto_indent:
             line = self.text[:self.cursor_index()].split("\n")[-1]
@@ -330,7 +348,10 @@ class Editor(CodeInput):
             if line.rstrip().endswith(":"):
                 indent += "    "
             substring += indent
-        return super().insert_text(substring, from_undo=from_undo)
+        result = super().insert_text(substring, from_undo=from_undo)
+        if substring.startswith("\n"):
+            self.enter_end = self.cursor_index()
+        return result
 
 
 class LineNumbers(Widget):
@@ -397,7 +418,7 @@ if platform == "android":
     os.environ["SSL_CERT_FILE"] = certifi.where()
 
 
-VERSION = "0.8"
+VERSION = "1.0"
 
 
 class IDEApp(App):
@@ -430,7 +451,7 @@ class IDEApp(App):
         top.add_widget(self.name_box)
         top.add_widget(self.icon_button("new", "New", self.new))
         top.add_widget(self.icon_button("open", "Open", self.open_file))
-        top.add_widget(self.icon_button("save", "Save", self.save))
+        top.add_widget(self.icon_button("save", "Save", self.save_button))
         self.run_button = self.icon_button("play", "Run", self.run_or_stop, tint=(0.35, 0.85, 0.45, 1))
         top.add_widget(self.run_button)
         root.add_widget(top)
@@ -453,9 +474,6 @@ class IDEApp(App):
         self.editor.use_bubble = self.editor.use_handles = platform == "android"
         self.editor.bind(text=lambda *a: self.font_later())
         self.editor.bind(text=self.mark_dirty)
-        self.editor.bind(scroll_x=self.editor.keep_view)
-        # typing moves the view with the cursor again
-        self.editor.bind(text=lambda *a: setattr(self.editor, "held_x", None))
         Clock.schedule_interval(self.auto_save_tick, 3)
         self.font_later = Clock.create_trigger(self.update_font, 0.6)
         self.update_font()
@@ -480,9 +498,6 @@ class IDEApp(App):
         self.screen_bar.add_widget(Btn(text="\u2716 Close", size_hint_x=None, width=dp(84),
                                        color=(0.55, 0.2, 0.2, 1), on_release=lambda b: self.set_mode(None)))
         self.screen_bar.add_widget(self.screen_title)
-        self.screen_bar.add_widget(Btn(text="Copy", size_hint_x=None, width=dp(60),
-                                       on_release=lambda b: Clipboard.copy(
-                                           self.console.selection_text or self.console.text)))
         self.screen_bar.add_widget(Btn(text="\u25a0 Stop", size_hint_x=None, width=dp(72), font_size=dp(13),
                                        on_release=lambda b: self.stop_running()))
         self.screen_bar.add_widget(Btn(text="Libraries", size_hint_x=None, width=dp(92), font_size=dp(13),
@@ -664,7 +679,7 @@ class IDEApp(App):
                 return
             header(name)
             items = {
-                "Project": [("New file", self.new), ("Open file", self.open_file), ("Save", self.save)],
+                "Project": [("New file", self.new), ("Open file", self.open_file), ("Save", self.save_button), ("Save as...", self.save_as)],
                 "Assistant": [("AI helper: not added yet", None)],
                 "Analysis": [("Check for errors", self.check_code), ("Count lines", self.count_code)],
                 "Tools": [("Terminal", lambda: self.set_mode("terminal")),
@@ -1039,16 +1054,68 @@ class IDEApp(App):
         self.remember(path)
 
     def delete_file(self, path):
-        # only files made in this app
-        if os.path.dirname(os.path.abspath(path)) != os.path.abspath(self.user_data_dir):
+        self.store()  # save first, then delete
+        try:
+            os.remove(path)
+        except OSError:
             return False
-        os.remove(path)
-        self.store()
         for i, doc in enumerate(self.docs):
             if doc.get("saved") == path:
+                doc["dirty"] = False
+                if i == self.current:
+                    self.dirty, self.saved_path = False, None
                 self.close_tab(i, ask=False)
                 break
         return True
+
+    def toast(self, text):
+        box = ModalView(size_hint=(0.9, None), height=dp(90), pos_hint={"top": 0.9}, background_color=(0, 0, 0, 0.2))
+        label = Label(text=ar(text), font_name=FONT, font_size=dp(13), halign="center", valign="middle")
+        label.bind(size=label.setter("text_size"))
+        box.add_widget(label)
+        box.open()
+        Clock.schedule_once(lambda dt: box.dismiss(), 2)
+
+    def save_button(self):
+        if not self.saved_path:
+            self.save_as()
+            return
+        self.save(quiet=True)
+        self.toast("Saved:\n" + self.saved_path if not self.dirty else "Could not save this file")
+
+    def save_as(self):
+        window = ModalView(size_hint=(0.95, 0.9))
+        box = BoxLayout(orientation="vertical", padding=dp(4), spacing=dp(4))
+        chooser = FileChooserListView(path=self.folder)
+        name = TextInput(text=self.name_box.text, multiline=False, size_hint_y=None, height=dp(44))
+
+        def go(folder):
+            chooser.path = folder
+
+        def save_here(button):
+            file_name = os.path.basename(name.text.strip())
+            if not file_name:
+                return
+            path = os.path.join(chooser.path, file_name)
+            if os.path.exists(path) and path != self.saved_path and button.text != "Replace?":
+                button.text = "Replace?"
+                return
+            self.folder, self.name_box.text = chooser.path, file_name
+            self.save(quiet=True)
+            window.dismiss()
+            self.toast("Saved:\n" + path if self.saved_path == path else "Cannot save in this folder")
+
+        places = BoxLayout(size_hint_y=None, height=dp(40))
+        places.add_widget(Btn(text="My saved files", on_release=lambda b: go(self.user_data_dir)))
+        places.add_widget(Btn(text="This device", on_release=lambda b: self.open_device(go, window)))
+        buttons = BoxLayout(size_hint_y=None, height=dp(44))
+        buttons.add_widget(Btn(text="Cancel", on_release=lambda b: window.dismiss()))
+        buttons.add_widget(Btn(text="Save here", color=(0.16, 0.55, 0.33, 1), on_release=save_here))
+        title = Label(text="Choose a folder, type a name", font_name=FONT, size_hint_y=None, height=dp(30))
+        for widget in (title, places, chooser, name, buttons):
+            box.add_widget(widget)
+        window.add_widget(box)
+        window.open()
 
     def open_file(self):
         window = ModalView(size_hint=(0.95, 0.9))
