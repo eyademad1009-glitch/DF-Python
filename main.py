@@ -260,6 +260,32 @@ def clean_paste(text):
     return text
 
 
+AI_MODEL = "claude-haiku-5-5"
+
+
+def ask_ai(key, instruction, code):
+    import requests
+    answer = requests.post(
+        "https://api.anthropic.com/v1/messages",
+        headers={"x-api-key": key, "anthropic-version": "2023-06-01"},
+        json={"model": AI_MODEL, "max_tokens": 8000,
+              "system": "You edit the person's Python file. Reply with the whole new file "
+                        "in one ```python block, then nothing else.",
+              "messages": [{"role": "user", "content": instruction + "\n\n```python\n" + code + "\n```"}]},
+        timeout=180)
+    data = answer.json()
+    if answer.status_code != 200:
+        raise RuntimeError(data.get("error", {}).get("message", "HTTP %d" % answer.status_code))
+    if data.get("stop_reason") == "max_tokens":
+        raise RuntimeError("The file is too long, the answer was cut. Nothing was changed.")
+    return "".join(part.get("text", "") for part in data["content"] if part.get("type") == "text")
+
+
+def code_from(reply):
+    found = re.search("```(?:python)?[ \t]*\n(.*)```", reply, re.S)
+    return found.group(1) if found else None
+
+
 class Editor(CodeInput):
     auto_indent = True
     enters = enter_time = enter_start = enter_end = 0
@@ -418,7 +444,7 @@ if platform == "android":
     os.environ["SSL_CERT_FILE"] = certifi.where()
 
 
-VERSION = "1.0"
+VERSION = "1.1"
 
 
 class IDEApp(App):
@@ -459,7 +485,7 @@ class IDEApp(App):
         self.editor = Editor(lexer=TextLexer() if platform == "android" else PythonLexer(), style_name="monokai", foreground_color=(1, 1, 1, 1),
                              background_normal="", background_active="",
                              background_color=(0.12, 0.12, 0.12, 1), cursor_color=(1, 1, 1, 1),
-                             font_size=dp(14), do_wrap=False, keyboard_suggestions=False)
+                             font_size=dp(14), do_wrap=True, keyboard_suggestions=False)
         editor_row = BoxLayout()
         editor_row.add_widget(LineNumbers(self.editor))
         editor_row.add_widget(self.editor)
@@ -480,7 +506,7 @@ class IDEApp(App):
 
         bar = BoxLayout(size_hint_x=None)
         bar.bind(minimum_width=bar.setter("width"))
-        for symbol in ["PASTE", "ALL", "TAB", ":", "(", ")", "[", "]", '"', "'", "=", "#", "_"]:
+        for symbol in ["\u25c0", "\u25b6", "END", "PASTE", "ALL", "TAB", ":", "(", ")", "[", "]", '"', "'", "=", "#", "_"]:
             bar.add_widget(Btn(text=symbol, size_hint_x=None, width=dp(58 if len(symbol) > 2 else 38),
                                font_size=dp(13), on_release=self.add_symbol))
         bar_scroll = ScrollView(size_hint_y=None, height=dp(34), do_scroll_y=False, bar_width=0)
@@ -680,7 +706,7 @@ class IDEApp(App):
             header(name)
             items = {
                 "Project": [("New file", self.new), ("Open file", self.open_file), ("Save", self.save_button), ("Save as...", self.save_as)],
-                "Assistant": [("AI helper: not added yet", None)],
+                "Assistant": [("Edit code with AI", self.ai_window), ("Set API key", self.ai_key_window)],
                 "Analysis": [("Check for errors", self.check_code), ("Count lines", self.count_code)],
                 "Tools": [("Terminal", lambda: self.set_mode("terminal")),
                           ("Pip", lambda: self.set_mode("pip")), ("Installed libraries", self.open_libraries), ("Clear output", self.clear)],
@@ -891,6 +917,11 @@ class IDEApp(App):
         self.console.locked = 0
 
     def add_symbol(self, button):
+        if button.text in ("\u25c0", "\u25b6", "END"):
+            key = {"\u25c0": "cursor_left", "\u25b6": "cursor_right", "END": "cursor_end"}[button.text]
+            self.editor.do_cursor_movement(key)
+            Clock.schedule_once(lambda dt: setattr(self.editor, "focus", True))
+            return
         if button.text == "PASTE":
             self.editor.delete_selection()
             self.editor.insert_text(Clipboard.paste())
@@ -1113,6 +1144,79 @@ class IDEApp(App):
         buttons.add_widget(Btn(text="Save here", color=(0.16, 0.55, 0.33, 1), on_release=save_here))
         title = Label(text="Choose a folder, type a name", font_name=FONT, size_hint_y=None, height=dp(30))
         for widget in (title, places, chooser, name, buttons):
+            box.add_widget(widget)
+        window.add_widget(box)
+        window.open()
+
+    def ai_key_window(self):
+        window = ModalView(size_hint=(0.95, None), height=dp(170), pos_hint={"top": 0.95})
+        box = paint(BoxLayout(orientation="vertical", padding=dp(8), spacing=dp(6)), CARD)
+        field = TextInput(hint_text="Paste your Anthropic API key", password=True, multiline=False)
+
+        def keep(button):
+            with open(os.path.join(self.user_data_dir, "ai_key.txt"), "w") as f:
+                f.write(field.text.strip())
+            window.dismiss()
+            self.toast("API key saved on this phone")
+
+        box.add_widget(field)
+        box.add_widget(Btn(text="Paste", on_release=lambda b: setattr(field, "text", Clipboard.paste().strip())))
+        box.add_widget(Btn(text="Save key", color=(0.16, 0.55, 0.33, 1), on_release=keep))
+        window.add_widget(box)
+        window.open()
+
+    def ai_window(self):
+        try:
+            with open(os.path.join(self.user_data_dir, "ai_key.txt")) as f:
+                key = f.read().strip()
+        except OSError:
+            key = ""
+        if not key:
+            self.ai_key_window()
+            return
+        window = ModalView(size_hint=(0.95, 0.85), pos_hint={"top": 0.97}, auto_dismiss=False)
+        box = paint(BoxLayout(orientation="vertical", padding=dp(8), spacing=dp(6)), CARD)
+        wish = TextInput(hint_text="What should change?", size_hint_y=None, height=dp(90), font_name=FONT)
+        result = TextInput(readonly=True, font_name=FONT, font_size=dp(12))
+        buttons = BoxLayout(size_hint_y=None, height=dp(44))
+        state = {"code": None, "open": True}
+        before = self.editor.text
+
+        def show(reply):
+            if not state["open"]:
+                return
+            state["code"] = code_from(reply)
+            result.text = state["code"] or reply
+            send.text = "Send"
+
+        def work(instruction):
+            try:
+                reply = ask_ai(key, instruction, before)
+            except Exception as error:
+                reply = "Error: %s" % error
+            Clock.schedule_once(lambda dt: show(reply))
+
+        def start(button):
+            if button.text == "Send" and wish.text.strip():
+                button.text = "Waiting..."
+                state["code"] = None
+                threading.Thread(target=work, args=(wish.text,), daemon=True).start()
+
+        def apply(button):
+            # nothing changes until the person accepts
+            if state["code"]:
+                self.editor.text = state["code"]
+                close()
+
+        def close(*args):
+            state["open"] = False
+            window.dismiss()
+
+        send = Btn(text="Send", on_release=start)
+        buttons.add_widget(Btn(text="Cancel", on_release=close))
+        buttons.add_widget(send)
+        buttons.add_widget(Btn(text="Apply", color=(0.16, 0.55, 0.33, 1), on_release=apply))
+        for widget in (wish, result, buttons):
             box.add_widget(widget)
         window.add_widget(box)
         window.open()
