@@ -47,11 +47,33 @@ ARABIC = re.compile("[\u0600-\u06FF]")
 FONT = "DejaVuSans"  # comes with Kivy and has Arabic letters
 
 
+PARTS = re.compile(r"""("[^"]*"|'[^']*'|#.*)""")
+
+
+def shape(text, direction):
+    return get_display(arabic_reshaper.reshape(text), base_dir=direction)
+
+
 def ar(text):
-    # join Arabic letters and put them right-to-left
+    # join Arabic letters and put them in reading order
     if not ARABIC.search(text):
         return text
-    return get_display(arabic_reshaper.reshape(text), base_dir="L")
+    pieces = PARTS.split(text)
+    if len(pieces) == 1:
+        # plain sentence: the first letter decides the direction
+        first = next((c for c in text if c.isalpha()), "a")
+        return shape(text, "R" if ARABIC.match(first) else "L")
+    shown = []
+    for number, piece in enumerate(pieces):
+        if not ARABIC.search(piece):
+            shown.append(piece)
+        elif number % 2 == 0:
+            shown.append(shape(piece, "L"))
+        else:
+            start = 1
+            end = len(piece) if piece.startswith("#") else len(piece) - 1
+            shown.append(piece[:start] + shape(piece[start:end], "R") + piece[end:])
+    return "".join(shown)
 
 
 class Btn(Button):
@@ -297,7 +319,7 @@ class Editor(CodeInput):
         return super()._create_line_label(text, hint)
 
     def on_touch_down(self, touch):
-        if not self.collide_point(*touch.pos):
+        if platform != "android" or not self.collide_point(*touch.pos):
             return super().on_touch_down(touch)
         FocusBehavior.ignored_touch.append(touch)  # do not close the keyboard
         touch.grab(self)
@@ -327,6 +349,12 @@ class Editor(CodeInput):
             super().on_touch_up(touch)
         touch.ungrab(self)
         return True
+
+    def keyboard_on_key_down(self, window, keycode, text, modifiers):
+        if keycode[1] in ("backspace", "delete") and self.selection_text:
+            self.delete_selection()
+            return True
+        return super().keyboard_on_key_down(window, keycode, text, modifiers)
 
     def show_start(self, dt):
         # after a big paste, jump to the top and draw the lines again
@@ -444,7 +472,7 @@ if platform == "android":
     os.environ["SSL_CERT_FILE"] = certifi.where()
 
 
-VERSION = "1.1"
+VERSION = "1.4"
 
 
 class IDEApp(App):
@@ -497,16 +525,19 @@ class IDEApp(App):
         self.name_box.bind(focus=lambda w, focused: focused or self.refresh_tabs())
         root.add_widget(doc_scroll)
         root.add_widget(editor_row)
-        self.editor.use_bubble = self.editor.use_handles = platform == "android"
+        self.editor.use_bubble = self.editor.use_handles = True
         self.editor.bind(text=lambda *a: self.font_later())
         self.editor.bind(text=self.mark_dirty)
+        self.picked = ""
+        self.editor.bind(selection_text=lambda w, v: v and setattr(self, "picked", v))
+        self.editor.bind(text=lambda *a: setattr(self, "picked", ""))
         Clock.schedule_interval(self.auto_save_tick, 3)
         self.font_later = Clock.create_trigger(self.update_font, 0.6)
         self.update_font()
 
         bar = BoxLayout(size_hint_x=None)
         bar.bind(minimum_width=bar.setter("width"))
-        for symbol in ["\u25c0", "\u25b6", "END", "PASTE", "ALL", "TAB", ":", "(", ")", "[", "]", '"', "'", "=", "#", "_"]:
+        for symbol in ["COPY", "CUT", "\u25c0", "\u25b6", "END", "PASTE", "ALL", "TAB", ":", "(", ")", "[", "]", '"', "'", "=", "#", "_"]:
             bar.add_widget(Btn(text=symbol, size_hint_x=None, width=dp(58 if len(symbol) > 2 else 38),
                                font_size=dp(13), on_release=self.add_symbol))
         bar_scroll = ScrollView(size_hint_y=None, height=dp(34), do_scroll_y=False, bar_width=0)
@@ -524,6 +555,9 @@ class IDEApp(App):
         self.screen_bar.add_widget(Btn(text="\u2716 Close", size_hint_x=None, width=dp(84),
                                        color=(0.55, 0.2, 0.2, 1), on_release=lambda b: self.set_mode(None)))
         self.screen_bar.add_widget(self.screen_title)
+        self.screen_bar.add_widget(Btn(text="\u25b6 Run", size_hint_x=None, width=dp(64),
+                                       color=(0.16, 0.55, 0.33, 1),
+                                       on_release=lambda b: self.busy() or self.run_or_stop()))
         self.screen_bar.add_widget(Btn(text="\u25a0 Stop", size_hint_x=None, width=dp(72), font_size=dp(13),
                                        on_release=lambda b: self.stop_running()))
         self.screen_bar.add_widget(Btn(text="Libraries", size_hint_x=None, width=dp(92), font_size=dp(13),
@@ -921,6 +955,17 @@ class IDEApp(App):
             key = {"\u25c0": "cursor_left", "\u25b6": "cursor_right", "END": "cursor_end"}[button.text]
             self.editor.do_cursor_movement(key)
             Clock.schedule_once(lambda dt: setattr(self.editor, "focus", True))
+            return
+        if button.text in ("COPY", "CUT"):
+            picked = self.editor.selection_text or self.picked
+            if not picked:
+                self.toast("Select some text first")
+                return
+            Clipboard.copy(picked)
+            if button.text == "CUT" and self.editor.selection_text:
+                self.editor.delete_selection()
+            self.picked = ""
+            self.toast("Copied")
             return
         if button.text == "PASTE":
             self.editor.delete_selection()
