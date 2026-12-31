@@ -3,8 +3,9 @@ title = PyraCode
 package.name = pyracode
 package.domain = org.df
 source.dir = .
-source.include_exts = py
+source.include_exts = py,png
 version = 1.1
+icon.filename = %(source.dir)s/icon.png
 requirements = python3==3.11.5,hostpython3==3.11.5,kivy==2.3.0,pygments,arabic-reshaper,python-bidi==0.4.2,six,requests,urllib3,idna,certifi,charset-normalizer,openssl,pip
 orientation = portrait
 fullscreen = 0
