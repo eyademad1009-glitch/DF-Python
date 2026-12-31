@@ -12,8 +12,10 @@ import traceback
 from contextlib import redirect_stderr, redirect_stdout
 
 from kivy.config import Config
-from kivy.utils import platform
 
+# no red dots on right click
+# desktop only: on a phone this line makes every touch count twice
+from kivy.utils import platform
 if platform in ("win", "linux", "macosx"):
     Config.set("input", "mouse", "mouse,disable_multitouch")
 Config.set("graphics", "maxfps", "60")
@@ -36,6 +38,7 @@ from kivy.uix.codeinput import CodeInput
 from kivy.uix.filechooser import FileChooserListView
 from kivy.uix.label import Label
 from kivy.uix.modalview import ModalView
+from kivy.utils import platform
 from kivy.uix.scrollview import ScrollView
 from kivy.uix.textinput import TextInput
 from kivy.utils import escape_markup
@@ -43,7 +46,9 @@ from pygments.lexers import PythonLexer, TextLexer
 
 
 ARABIC = re.compile("[\u0600-\u06FF]")
-FONT = "DejaVuSans"
+FONT = "DejaVuSans"  # comes with Kivy and has Arabic letters
+
+
 PARTS = re.compile(r"""("[^"]*"|'[^']*'|#.*)""")
 
 
@@ -52,10 +57,12 @@ def shape(text, direction):
 
 
 def ar(text):
+    # join Arabic letters and put them in reading order
     if not ARABIC.search(text):
         return text
     pieces = PARTS.split(text)
     if len(pieces) == 1:
+        # plain sentence: the first letter decides the direction
         first = next((c for c in text if c.isalpha()), "a")
         return shape(text, "R" if ARABIC.match(first) else "L")
     shown = []
@@ -71,69 +78,30 @@ def ar(text):
     return "".join(shown)
 
 
-BLOCK_HEAD = re.compile(
-    r"^\s*(?:async\s+def|def|class|if|elif|else|for|while|try|except|finally|with)\b.*$"
-)
+BLOCK_HEAD = re.compile(r"^\s*(?:async\s+def|def|class|if|elif|else|for|while|try|except|finally|with)\b")
 
 
 def auto_fix_code(source):
-    """إصلاح تلقائي لأخطاء النسخ واللصق البسيطة."""
-    if not source or not source.strip():
-        return source
-    cleaned = source.replace("\r\n", "\n").replace("\r", "\n")
-    cleaned = cleaned.replace("\u2028", "\n").replace("\xa0", " ").replace("\u200b", "")
-    cleaned = cleaned.replace("\t", "    ")
-
-    raw_lines = cleaned.split("\n")
-    non_empty = [ln for ln in raw_lines if ln.strip()]
-    if non_empty:
-        min_indent = min(len(ln) - len(ln.lstrip(" ")) for ln in non_empty)
-        if min_indent > 0:
-            raw_lines = [ln[min_indent:] if len(ln) >= min_indent else ln.lstrip(" ") for ln in raw_lines]
-
-    fixed_lines = []
-    for ln in raw_lines:
-        ln = ln.rstrip(" ")
-        stripped = ln.strip()
-        if not stripped or stripped.startswith("#"):
-            fixed_lines.append(ln)
-            continue
-
-        code_part, comment_part = ln, ""
-        in_quote = None
-        for idx, ch in enumerate(ln):
-            if ch in ('"', "'") and (idx == 0 or ln[idx - 1] != "\\"):
-                if in_quote is None:
-                    in_quote = ch
-                elif in_quote == ch:
-                    in_quote = None
-            elif ch == "#" and in_quote is None:
-                code_part = ln[:idx].rstrip(" ")
-                comment_part = "  " + ln[idx:]
-                break
-
-        if BLOCK_HEAD.match(code_part) and not code_part.endswith((":", "\\", "(", "[", "{", ",")):
-            if code_part.count("(") == code_part.count(")") and code_part.count("[") == code_part.count("]"):
-                code_part += ":"
-
-        if not code_part.endswith((",", "\\")):
-            for open_b, close_b in (("(", ")"), ("[", "]"), ("{", "}")):
-                diff = code_part.count(open_b) - code_part.count(close_b)
-                if 0 < diff <= 2:
-                    code_part += close_b * diff
-
-        fixed_lines.append(code_part + comment_part)
-
-    result = "\n".join(fixed_lines)
+    """Fix small copy-paste mistakes. The result is used only if it compiles."""
+    text = source.replace("\r", "").replace("\u2028", "\n").replace("\xa0", " ")
+    text = textwrap.dedent(text.replace("\u200b", "").replace("\t", "    "))
+    lines = []
+    for line in text.split("\n"):
+        line = line.rstrip()
+        if "#" not in line and line:
+            for opening, closing in (("(", ")"), ("[", "]"), ("{", "}")):
+                missing = line.count(opening) - line.count(closing)
+                if 0 < missing <= 2 and not line.endswith((opening, ",", "\\")):
+                    line += closing * missing
+            if BLOCK_HEAD.match(line) and not line.endswith((":", "(", "[", "{", ",", "\\")):
+                line += ":"
+        lines.append(line)
+    fixed = "\n".join(lines)
     try:
-        compile(result, "<autofix>", "exec")
-        return result
-    except SyntaxError:
-        try:
-            compile(source, "<original>", "exec")
-            return source
-        except SyntaxError:
-            return result
+        compile(fixed, "<autofix>", "exec")
+    except (SyntaxError, ValueError):
+        return source
+    return fixed
 
 
 class Btn(Button):
@@ -151,6 +119,7 @@ class Btn(Button):
         self.box.size = (self.width - dp(2), self.height - dp(2))
 
 
+# lists, so the theme can change them
 BG, CARD, ROW, FG, ACCENT = [], [], [], [], []
 
 
@@ -181,6 +150,7 @@ def text_label(text, **kwargs):
     return label
 
 
+# line icons, drawn on a 10x10 grid
 SHAPES = {
     "menu": [(1, 8, 9, 8), (1, 5, 9, 5), (1, 2, 9, 2)],
     "new": [(5, 1, 5, 9), (1, 5, 9, 5)],
@@ -189,6 +159,10 @@ SHAPES = {
     "files": [(1, 6, 5, 9, 9, 6), (2, 7, 2, 1, 8, 1, 8, 7)],
     "tools": [(0.5, 1.5, 0.5, 8.5, 9.5, 8.5, 9.5, 1.5, 0.5, 1.5), (2.5, 6.5, 4, 5, 2.5, 3.5), (5, 3.5, 7.5, 3.5)],
     "settings": [(1, 7.5, 9, 7.5), (1, 2.5, 9, 2.5), (3, 6, 3, 9), (7, 1, 7, 4)],
+}
+
+
+SHAPES.update({
     "project": [(1, 5, 5, 9, 9, 5), (2, 6, 2, 1, 8, 1, 8, 6)],
     "assistant": [(1, 2, 1, 9, 9, 9, 9, 2, 5, 2, 2, 0.5, 2, 2, 1, 2), (3.5, 5.5, 6.5, 5.5)],
     "analysis": [(3.5, 8, 0.5, 5, 3.5, 2), (6.5, 8, 9.5, 5, 6.5, 2)],
@@ -197,7 +171,8 @@ SHAPES = {
     "about": [(3, 0.5, 7, 0.5, 9.5, 3, 9.5, 7, 7, 9.5, 3, 9.5, 0.5, 7, 0.5, 3, 3, 0.5),
               (5, 7.5, 5, 4), (5, 2.5, 5, 2.7)],
     "share": [(2, 5, 8, 8.5), (2, 5, 8, 1.5), (1.5, 5, 2.5, 5), (7.5, 8.5, 8.5, 8.5), (7.5, 1.5, 8.5, 1.5)],
-}
+})
+
 SHAPES.update({"interpreter": SHAPES["tools"], "terminal": SHAPES["analysis"],
                "libraries": [(1, 1, 1, 7, 7, 7, 7, 1, 1, 1), (3, 7, 3, 9, 9, 9, 9, 3, 7, 3),
                              (4, 2.5, 4, 5.5), (2.5, 4, 5.5, 4)],
@@ -205,7 +180,8 @@ SHAPES.update({"interpreter": SHAPES["tools"], "terminal": SHAPES["analysis"],
 
 CODE_SCHEMES = ["monokai", "dracula", "native", "vim"]
 BACKGROUNDS = {"Graphite": (0.12, 0.13, 0.15, 1), "Deep Sea": (0.07, 0.13, 0.17, 1),
-               "Night": (0.04, 0.04, 0.06, 1), "White": (1, 1, 1, 1)}
+               "Night": (0.04, 0.04, 0.06, 1),
+               "White": (1, 1, 1, 1)}
 THEMES = {"Dark": (0.08, 0.09, 0.11, 1), "Black": (0, 0, 0, 1), "Light": (0.95, 0.96, 0.97, 1)}
 FONTS = {"Roboto Mono": "RobotoMono-Regular", "Roboto": "Roboto", "DejaVu": "DejaVuSans"}
 
@@ -229,7 +205,7 @@ class IconButton(ButtonBehavior, Widget):
 
     def draw(self, *args):
         self.label.pos, self.label.size = (self.x, self.y), (self.width, dp(20))
-        u = dp(2)
+        u = dp(2)  # one grid step
         left, bottom = self.center_x - 5 * u, self.center_y - 5 * u + dp(8)
         self.canvas.before.clear()
         with self.canvas.before:
@@ -291,9 +267,6 @@ class CommandInput(TextInput):
 
 
 class Console(CommandInput):
-    locked = 0
-    on_command = None
-
     def _create_line_label(self, text, hint=False):
         if not ARABIC.search(text):
             return super(CommandInput, self)._create_line_label(text, hint)
@@ -303,6 +276,9 @@ class Console(CommandInput):
                           color=getattr(self, "ink", (1, 1, 1, 1)), halign="right", text_size=(width, None))
         label.refresh()
         return label.texture
+
+    locked = 0  # everything before this was printed and cannot be edited
+    on_command = None
 
     def on_touch_down(self, touch):
         if self.collide_point(*touch.pos) and not touch.is_double_tap:
@@ -345,29 +321,28 @@ class Console(CommandInput):
 
 
 def clean_paste(text):
-    text = re.sub(r"\r+\n", "\n", text).replace("\r", "\n")
+    text = re.sub("\r+\n", "\n", text).replace("\r", "\n")
     lines = text.split("\n")
+    # every second line empty means the clipboard doubled the line breaks
     if len(lines) > 6 and not any(line.strip() for line in lines[1::2]):
         text = "\n".join(lines[::2])
     return text
 
 
-AI_MODELS = ["gemini-1.5-flash", "gemini-1.5-pro"]
+AI_MODELS = ["gemini-3.8-flash", "gemini-3.5-flash-lite"]  # the second is the spare
 
 
 def gemini(key, system, messages):
     import requests
-    body = {"system_instruction": {"parts": [{"text": system}]},
+    body = {"systemInstruction": {"parts": [{"text": system}]},
             "contents": [{"role": "model" if m["role"] == "assistant" else "user",
                           "parts": [{"text": m["content"]}]} for m in messages]}
-    answer = None
     for model in AI_MODELS:
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}"
-        answer = requests.post(url, json=body, timeout=180)
+        answer = requests.post(
+            "https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent" % model,
+            headers={"x-goog-api-key": key}, json=body, timeout=180)
         if answer.status_code not in (404, 429, 503):
             break
-    if answer is None:
-        raise RuntimeError("No model available")
     data = answer.json()
     if answer.status_code != 200:
         raise RuntimeError(data.get("error", {}).get("message", "HTTP %d" % answer.status_code))
@@ -390,7 +365,7 @@ def chat_ai(key, history, file_text):
 
 
 def code_from(reply):
-    found = re.search(r"```(?:python)?[ \t]*\n(.*)```", reply, re.S)
+    found = re.search("```(?:python)?[ \t]*\n(.*)```", reply, re.S)
     return found.group(1) if found else None
 
 
@@ -399,7 +374,7 @@ SAMPLES = [
     ("calculator.py", "Simple math", 'a, b = 12, 4\nprint("sum", a + b)\nprint("difference", a - b)\nprint("product", a * b)\nprint("division", a / b)\n'),
     ("timer.py", "Count down", 'import time\n\nfor second in range(10, 0, -1):\n    print(second)\n    time.sleep(1)\nprint("Done")\n'),
     ("guess.py", "Random numbers", 'import random\n\nfor i in range(5):\n    print("dice:", random.randint(1, 6))\n'),
-    ("web_request.py", "requests example", 'import requests\n\nanswer = requests.get("https://github.com", timeout=20)\nprint(answer.status_code)\n'),
+    ("web_request.py", "requests example", 'import requests\n\nanswer = requests.get("https://api.github.com", timeout=20)\nprint(answer.status_code)\n'),
 ]
 
 
@@ -407,6 +382,7 @@ class Editor(CodeInput):
     auto_indent = True
     enters = enter_time = enter_start = enter_end = 0
 
+    # draw Arabic lines joined and right-to-left (the saved code is not changed)
     def _create_line_label(self, text, hint=False):
         if ARABIC.search(text):
             return arabic_texture(self, text)
@@ -415,7 +391,7 @@ class Editor(CodeInput):
     def on_touch_down(self, touch):
         if platform != "android" or not self.collide_point(*touch.pos):
             return super().on_touch_down(touch)
-        FocusBehavior.ignored_touch.append(touch)
+        FocusBehavior.ignored_touch.append(touch)  # do not close the keyboard
         touch.grab(self)
         touch.ud["drag"] = [self.scroll_x, self.scroll_y, False]
         return True
@@ -438,7 +414,7 @@ class Editor(CodeInput):
     def on_touch_up(self, touch):
         if touch.grab_current is not self or "drag" not in touch.ud:
             return "drag" in touch.ud or super().on_touch_up(touch)
-        if not touch.ud["drag"][2]:
+        if not touch.ud["drag"][2]:  # a tap: let the text box handle it now
             super().on_touch_down(touch)
             super().on_touch_up(touch)
         touch.ungrab(self)
@@ -451,6 +427,7 @@ class Editor(CodeInput):
         return super().keyboard_on_key_down(window, keycode, text, modifiers)
 
     def show_start(self, dt):
+        # after a big paste, jump to the top and draw the lines again
         self.cursor = (0, 0)
         self.scroll_x = self.scroll_y = 0
         self._refresh_text(self.text)
@@ -460,8 +437,11 @@ class Editor(CodeInput):
             return self.delete_selection()
         return super().do_backspace(from_undo, mode)
 
+    # Auto indent after ":"
     def insert_text(self, substring, from_undo=False):
         substring = clean_paste(substring)
+        # A keyboard paste first sends one Enter per line, then the text itself.
+        # Remember quick Enters, and remove them when that text arrives.
         now = time.time()
         if substring == "\n":
             start = self.cursor_index()
@@ -480,7 +460,9 @@ class Editor(CodeInput):
             substring = substring.replace("\t", "    ")
             start = self.cursor_index()
             self.text = self.text[:start] + substring + self.text[start:]
+            # the next piece of the paste goes after this one
             self.cursor = self.get_cursor_from_index(start + len(substring))
+            # wait until the last piece of the paste has arrived
             Clock.unschedule(self.show_start)
             Clock.schedule_once(self.show_start, 0.4)
             return
@@ -506,7 +488,7 @@ class LineNumbers(Widget):
         e = self.editor
         count = len(e._lines)
         state = (count, e.scroll_y, e.top, self.right, self.y, e.line_height, e.font_size)
-        if state == self.state:
+        if state == self.state:  # nothing moved, draw nothing
             return
         self.state = state
         step = e.line_height + e.line_spacing
@@ -515,6 +497,7 @@ class LineNumbers(Widget):
             Color(0.5, 0.52, 0.58, 1)
             number = 0
             for i in range(count):
+                # flag 1 marks a row that starts after a real line break
                 starts_line = i == 0 or (i < len(e._lines_flags) and e._lines_flags[i] & 1)
                 number += bool(starts_line)
                 if not starts_line or i < int(e.scroll_y // step):
@@ -545,7 +528,7 @@ class Writer:
                 return len(text)
             except queue.Full:
                 try:
-                    self.q.get_nowait()
+                    self.q.get_nowait()  # drop the oldest line
                 except queue.Empty:
                     pass
 
@@ -554,11 +537,12 @@ class Writer:
 
 
 if platform == "android":
+    # lets https connections (bots, requests) find the certificates
     import certifi
     os.environ["SSL_CERT_FILE"] = certifi.where()
 
 
-VERSION = "1.1"
+VERSION = "2.1"
 
 
 class IDEApp(App):
@@ -566,7 +550,7 @@ class IDEApp(App):
 
     def build(self):
         if platform in ("win", "linux", "macosx"):
-            Window.size = (400, 600)
+            Window.size = (400, 600)  # preview it like a phone
         Window.clearcolor = (0.1, 0.1, 0.1, 1)
         Window.softinput_mode = ""
         self.navigation_bar = 0
@@ -598,22 +582,13 @@ class IDEApp(App):
         top.add_widget(self.run_button)
         root.add_widget(top)
 
-        self.editor = Editor(
-            lexer=TextLexer() if platform == "android" else PythonLexer(),
-            style_name="monokai",
-            foreground_color=(1, 1, 1, 1),
-            background_normal="",
-            background_active="",
-            background_color=(0.12, 0.12, 0.12, 1),
-            cursor_color=(1, 1, 1, 1),
-            font_size=dp(14),
-            do_wrap=True,
-            keyboard_suggestions=False,
-        )
+        self.editor = Editor(lexer=TextLexer() if platform == "android" else PythonLexer(), style_name="monokai", foreground_color=(1, 1, 1, 1),
+                             background_normal="", background_active="",
+                             background_color=(0.12, 0.12, 0.12, 1), cursor_color=(1, 1, 1, 1),
+                             font_size=dp(14), do_wrap=True, keyboard_suggestions=False)
         editor_row = BoxLayout()
         editor_row.add_widget(LineNumbers(self.editor))
         editor_row.add_widget(self.editor)
-
         self.docs, self.current, self.confirm_close = [{}], 0, None
         self.doc_bar = BoxLayout(size_hint_x=None)
         self.doc_bar.bind(minimum_width=self.doc_bar.setter("width"))
@@ -622,11 +597,10 @@ class IDEApp(App):
         self.name_box.bind(focus=lambda w, focused: focused or self.refresh_tabs())
         root.add_widget(doc_scroll)
         root.add_widget(editor_row)
-
         self.editor.use_bubble = self.editor.use_handles = True
-        self.picked = ""
         self.editor.bind(text=lambda *a: self.font_later())
         self.editor.bind(text=self.mark_dirty)
+        self.picked = ""
         self.editor.bind(selection_text=lambda w, v: v and setattr(self, "picked", v))
         self.editor.bind(text=lambda *a: setattr(self, "picked", ""))
         Clock.schedule_interval(self.auto_save_tick, 3)
@@ -648,12 +622,10 @@ class IDEApp(App):
         self.console.on_command = self.send_command
         self.need_prompt = False
         self.editor_views = [top, doc_scroll, editor_row, bar_scroll]
-
         self.screen_title = Label(font_name=FONT, font_size=dp(15))
         self.screen_bar = BoxLayout(size_hint_y=None, height=dp(48), spacing=dp(2))
         self.screen_bar.add_widget(Btn(text="\u2716 Close", size_hint_x=None, width=dp(84),
-                                       color=(0.55, 0.2, 0.2, 1),
-                                       on_release=lambda b: self.set_mode(None)))
+                                       color=(0.55, 0.2, 0.2, 1), on_release=lambda b: self.set_mode(None)))
         self.screen_bar.add_widget(Widget())
         self.screen_bar.add_widget(Btn(text="\u25b6 Run", size_hint_x=None, width=dp(64),
                                        color=(0.16, 0.55, 0.33, 1),
@@ -681,7 +653,7 @@ class IDEApp(App):
     def fit_keyboard(self, dt):
         covered = self.covered_bottom()
         if covered < dp(120):
-            self.navigation_bar, height = covered, 0
+            self.navigation_bar, height = covered, 0  # no keyboard
         else:
             height = covered - self.navigation_bar
         if self.main_box.padding[3] != height:
@@ -699,6 +671,7 @@ class IDEApp(App):
         light = self.theme == "Light"
         set_palette(light)
         white = light or self.editor_scheme == "White"
+        # dark letters and cursor on the white background
         self.editor.ink = (0.1, 0.1, 0.1, 1) if white else (1, 1, 1, 1)
         self.editor.cursor_color = self.editor.ink
         self.editor.style_name = "friendly" if white else self.code_scheme
@@ -718,9 +691,9 @@ class IDEApp(App):
         fixed = auto_fix_code(self.editor.text)
         if fixed != self.editor.text:
             self.editor.text = fixed
-            self.toast("Simple errors & spaces fixed")
+            self.toast("Fixed")
         else:
-            self.toast("No simple errors found")
+            self.toast("Nothing I can fix safely")
 
     def check_code(self):
         self.set_mode("output")
@@ -859,7 +832,8 @@ class IDEApp(App):
                 "Project": [("New file", self.new), ("Open file", self.open_file), ("Save", self.save_button), ("Save as...", self.save_as)],
                 "Assistant": [("Chat", self.chat_window), ("Edit code with AI", self.ai_window), ("Set API key", self.ai_key_window)],
                 "Analysis": [("Auto-fix simple errors", self.fix_code), ("Check for errors", self.check_code), ("Count lines", self.count_code)],
-                "Tools": [("Terminal", lambda: self.set_mode("terminal")), ("Open samples", self.open_samples), ("Clear output", self.clear)],
+                "Tools": [("Terminal", lambda: self.set_mode("terminal")),
+                          ("Pip", lambda: self.set_mode("pip")), ("Installed libraries", self.open_libraries), ("Samples", self.open_samples), ("Clear output", self.clear)],
             }
             for title, action in items[name]:
                 row(title, action=(lambda a=action: run(a)) if action else None)
@@ -891,12 +865,14 @@ class IDEApp(App):
         if not on:
             return
         path = self.path()
+        # a new file can be saved now, an existing one that was not opened is left alone
         if path == self.saved_path or not os.path.exists(path):
             self.save()
         else:
             self.show("Auto save: press Save once for this file first\n", "FFD866")
 
     def on_pause(self):
+        # save when the person leaves the app
         self.auto_save_tick(0)
         return True
 
@@ -905,6 +881,7 @@ class IDEApp(App):
             return
         path = self.saved_path
         if not path:
+            # a file that was never saved gets a free name, so nothing is overwritten
             if not self.editor.text.strip():
                 return
             path, number = os.path.join(self.user_data_dir, "new.py"), 1
@@ -922,6 +899,7 @@ class IDEApp(App):
         self.refresh_tabs()
 
     def redraw_editor(self):
+        # Kivy keeps old drawings of the lines, so throw them away
         Cache.remove("textinput.label")
         Cache.remove("textinput.width")
         self.editor._line_options = None
@@ -989,6 +967,7 @@ class IDEApp(App):
         self.refresh_tabs()
 
     def interpret(self, line):
+        # one line at a time, variables stay until the app closes
         def work():
             try:
                 with redirect_stdout(Writer(self.q)), redirect_stderr(Writer(self.q)):
@@ -1057,6 +1036,7 @@ class IDEApp(App):
         if not self.proc or self.proc.poll() is not None:
             return
         if platform == "win":
+            # also kill the programs that the command started
             subprocess.run(["taskkill", "/F", "/T", "/PID", str(self.proc.pid)], capture_output=True)
         else:
             self.proc.kill()
@@ -1088,7 +1068,7 @@ class IDEApp(App):
             return
         command = text
         if self.mode == "terminal" and platform == "win":
-            command = "chcp 65001>nul & " + command
+            command = "chcp 65001>nul & " + command  # UTF-8, so Arabic is readable
         self.start_process(command, shell=self.mode == "terminal")
 
     def packages_dir(self):
@@ -1107,6 +1087,7 @@ class IDEApp(App):
         self.thread.start()
 
     def phone_pip(self, args):
+        # no separate python on the phone, so pip runs inside the app
         try:
             writer = Writer(self.q)
             with redirect_stdout(writer), redirect_stderr(writer):
@@ -1164,6 +1145,7 @@ class IDEApp(App):
         self.console.write_output(text)
 
     def on_start(self):
+        # bring back the last file
         self.folder = self.user_data_dir
         try:
             with open(os.path.join(self.user_data_dir, "theme.txt")) as f:
@@ -1176,7 +1158,9 @@ class IDEApp(App):
         self.docs = [dict(folder=self.folder, name=self.name_box.text, text="", saved=None, dirty=False)]
         self.refresh_tabs()
         if platform == "android":
+            # installed libraries come first, even if the app has another version
             sys.path.insert(0, self.packages_dir())
+            # code that was still running when the app was closed
             if os.path.exists(self.data_file("run.log")) and not os.path.exists(self.data_file("run.done")):
                 self.running = self.service_alive()
                 if self.running:
@@ -1263,6 +1247,7 @@ class IDEApp(App):
         if index == self.current:
             self.store()
         doc = self.docs[index]
+        # unsaved work needs a second tap
         if ask and doc.get("dirty") and doc.get("text", "").strip() and self.confirm_close != index:
             self.confirm_close = index
             self.refresh_tabs()
@@ -1302,7 +1287,7 @@ class IDEApp(App):
         self.remember(path)
 
     def delete_file(self, path):
-        self.store()
+        self.store()  # save first, then delete
         try:
             os.remove(path)
         except OSError:
@@ -1394,4 +1379,265 @@ class IDEApp(App):
         window = ModalView(size_hint=(0.97, 0.9), pos_hint={"top": 0.98}, auto_dismiss=False)
         box = paint(BoxLayout(orientation="vertical", padding=dp(8), spacing=dp(6)), CARD)
         talk = CommandInput(readonly=True, font_name=FONT, font_size=dp(13))
-        ask = CommandInput(hint_text="Message", font_name=FONT, size_h
+        ask = CommandInput(hint_text="Message", font_name=FONT, size_hint_y=None, height=dp(80))
+        buttons = BoxLayout(size_hint_y=None, height=dp(44))
+
+        def redraw():
+            talk.text = "\n\n".join(("You: " if m["role"] == "user" else "AI: ") + m["content"]
+                                    for m in self.chat)
+            talk.cursor = talk.get_cursor_from_index(len(talk.text))
+
+        def done(reply, ok):
+            self.waiting = False
+            if ok:
+                self.chat.append({"role": "assistant", "content": reply})
+                redraw()
+            else:
+                ask.text = self.chat.pop()["content"]  # nothing was answered, give the message back
+                redraw()
+                talk.text += "\n\n" + reply
+
+        def work(history, file_text):
+            try:
+                reply, ok = chat_ai(key, history, file_text), True
+            except Exception as error:
+                reply, ok = "Error: %s" % error, False
+            Clock.schedule_once(lambda dt: done(reply, ok))
+
+        def send(button):
+            if self.waiting or not ask.text.strip():
+                return
+            self.waiting = True
+            self.chat.append({"role": "user", "content": ask.text.strip()})
+            ask.text = ""
+            redraw()
+            talk.text += "\n\n..."
+            history = self.chat[-9:]  # nine, so it starts with the person's message
+            threading.Thread(target=work, args=(history, self.editor.text), daemon=True).start()
+
+        def apply(button):
+            replies = [m["content"] for m in self.chat if m["role"] == "assistant"]
+            new_text = code_from(replies[-1]) if replies else None
+            if new_text:
+                self.editor.text = new_text
+                window.dismiss()
+            else:
+                self.toast("No code in the last answer")
+
+        buttons.add_widget(Btn(text="Close", on_release=lambda b: window.dismiss()))
+        buttons.add_widget(Btn(text="Apply code", on_release=apply))
+        buttons.add_widget(Btn(text="Send", color=(0.16, 0.55, 0.33, 1), on_release=send))
+        for widget in (talk, ask, buttons):
+            box.add_widget(widget)
+        window.add_widget(box)
+        redraw()
+        window.open()
+
+    def ai_window(self):
+        try:
+            with open(os.path.join(self.user_data_dir, "gemini_key.txt")) as f:
+                key = f.read().strip()
+        except OSError:
+            key = ""
+        if not key:
+            self.ai_key_window()
+            return
+        window = ModalView(size_hint=(0.95, 0.85), pos_hint={"top": 0.97}, auto_dismiss=False)
+        box = paint(BoxLayout(orientation="vertical", padding=dp(8), spacing=dp(6)), CARD)
+        wish = TextInput(hint_text="What should change?", size_hint_y=None, height=dp(90), font_name=FONT)
+        result = TextInput(readonly=True, font_name=FONT, font_size=dp(12))
+        buttons = BoxLayout(size_hint_y=None, height=dp(44))
+        state = {"code": None, "open": True}
+        before = self.editor.text
+
+        def show(reply):
+            if not state["open"]:
+                return
+            state["code"] = code_from(reply)
+            result.text = state["code"] or reply
+            send.text = "Send"
+
+        def work(instruction):
+            try:
+                reply = ask_ai(key, instruction, before)
+            except Exception as error:
+                reply = "Error: %s" % error
+            Clock.schedule_once(lambda dt: show(reply))
+
+        def start(button):
+            if button.text == "Send" and wish.text.strip():
+                button.text = "Waiting..."
+                state["code"] = None
+                threading.Thread(target=work, args=(wish.text,), daemon=True).start()
+
+        def apply(button):
+            # nothing changes until the person accepts
+            if state["code"]:
+                self.editor.text = state["code"]
+                close()
+
+        def close(*args):
+            state["open"] = False
+            window.dismiss()
+
+        send = Btn(text="Send", on_release=start)
+        buttons.add_widget(Btn(text="Cancel", on_release=close))
+        buttons.add_widget(send)
+        buttons.add_widget(Btn(text="Apply", color=(0.16, 0.55, 0.33, 1), on_release=apply))
+        for widget in (wish, result, buttons):
+            box.add_widget(widget)
+        window.add_widget(box)
+        window.open()
+
+    def open_file(self):
+        window = ModalView(size_hint=(0.95, 0.9))
+        box = BoxLayout(orientation="vertical", padding=dp(4), spacing=dp(4))
+        chooser = FileChooserListView(
+            path=self.user_data_dir,
+            filters=[lambda folder, name: name.endswith((".py", ".txt"))
+                     and os.path.basename(name) not in ("_run.py", "last.txt")])
+
+        def open_selected(*args):
+            if chooser.selection:
+                self.load(chooser.selection[0])
+                window.dismiss()
+
+        def go(folder):
+            chooser.path = folder
+
+        places = BoxLayout(size_hint_y=None, height=dp(40))
+        places.add_widget(Btn(text="My saved files", on_release=lambda b: go(self.user_data_dir)))
+        places.add_widget(Btn(text="This device", on_release=lambda b: self.open_device(go, window)))
+        places.add_widget(Btn(text="App folder",
+                              on_release=lambda b: go(os.path.dirname(os.path.abspath(__file__)))))
+        buttons = BoxLayout(size_hint_y=None, height=dp(44))
+        def delete_selected(button):
+            if not chooser.selection:
+                return
+            if button.text != "Sure?":
+                button.text = "Sure?"
+            elif self.delete_file(chooser.selection[0]):
+                button.text = "Delete"
+                chooser.selection = []
+                chooser._update_files()
+            else:
+                button.text = "Not allowed"
+
+        buttons.add_widget(Btn(text="Delete", color=(0.55, 0.2, 0.2, 1), on_release=delete_selected))
+        buttons.add_widget(Btn(text="Cancel", on_release=lambda b: window.dismiss()))
+        buttons.add_widget(Btn(text="Open", color=(0.16, 0.55, 0.33, 1), on_release=open_selected))
+        for widget in (places, chooser, buttons):
+            box.add_widget(widget)
+        window.add_widget(box)
+        window.open()
+
+    def open_device(self, go, window):
+        if platform != "android":
+            go(os.path.expanduser("~"))
+            return
+        from jnius import autoclass
+        if autoclass("android.os.Build$VERSION").SDK_INT >= 30:
+            if not autoclass("android.os.Environment").isExternalStorageManager():
+                # Android 11 and newer: the person turns on "All files access" once
+                activity = autoclass("org.kivy.android.PythonActivity").mActivity
+                intent = autoclass("android.content.Intent")(
+                    "android.settings.MANAGE_APP_ALL_FILES_ACCESS_PERMISSION")
+                intent.setData(autoclass("android.net.Uri").parse("package:" + activity.getPackageName()))
+                window.dismiss()
+                activity.startActivity(intent)
+                return
+        else:
+            from android.permissions import Permission, check_permission, request_permissions
+            if not check_permission(Permission.READ_EXTERNAL_STORAGE):
+                request_permissions([Permission.READ_EXTERNAL_STORAGE, Permission.WRITE_EXTERNAL_STORAGE])
+                return
+        go("/storage/emulated/0")
+
+    def new(self):
+        self.store()
+        self.docs.append(self.blank())
+        self.restore(len(self.docs) - 1)
+
+    def run_or_stop(self):
+        if self.running and not self.service_alive():
+            self.running = False
+        if self.busy():
+            self.stop_running()
+            self.set_mode("output")
+            return
+        self.clear()
+        self.set_mode("output")
+        self.stop_flag.clear()
+        if platform in ("win", "linux", "macosx"):
+            # a separate process can always be stopped
+            script = os.path.join(self.user_data_dir, "_run.py")
+            with open(script, "w", encoding="utf-8") as f:
+                f.write(self.editor.text)
+            self.start_process([sys.executable, script])
+        else:
+            self.show("Starting...\n")
+            # draw the output screen first, then start the service
+            Clock.schedule_once(lambda dt: self.start_service(), 0.05)
+
+    def data_file(self, name):
+        return os.path.join(self.user_data_dir, name)
+
+    def runner(self):
+        from jnius import autoclass
+        activity = autoclass("org.kivy.android.PythonActivity").mActivity
+        return autoclass(activity.getPackageName() + ".ServiceRunner"), activity
+
+    def start_service(self):
+        with open(self.data_file("_run.py"), "w", encoding="utf-8") as f:
+            f.write(self.editor.text)
+        open(self.data_file("run.log"), "w").close()
+        if os.path.exists(self.data_file("run.done")):
+            os.remove(self.data_file("run.done"))
+        service, activity = self.runner()
+        service.start(activity, self.user_data_dir)
+        self.running, self.log_position = True, 0
+        self.started = time.time()
+
+    def service_alive(self):
+        from jnius import autoclass
+        activity = self.runner()[1]
+        context = autoclass("android.content.Context")
+        services = activity.getSystemService(context.ACTIVITY_SERVICE).getRunningServices(100)
+        return any(services.get(i).service.getClassName().endswith("ServiceRunner")
+                   for i in range(services.size()))
+
+    def read_log(self):
+        done = os.path.exists(self.data_file("run.done"))
+        try:
+            with open(self.data_file("run.log"), encoding="utf-8", errors="replace") as f:
+                f.seek(self.log_position)
+                text = f.read(4000)
+                self.log_position = f.tell()
+        except OSError:
+            return
+        if text:
+            self.show(text)
+        elif done:
+            self.running = False
+        elif time.time() - self.started > 8 and not self.service_alive():
+            self.running = False
+            self.show("The background service stopped or did not start\n")
+
+    def update_output(self, dt):
+        for _ in range(50):
+            if self.q.empty():
+                break
+            self.show(*self.q.get())
+        if self.running:
+            self.read_log()
+        if self.need_prompt and self.mode in ("terminal", "pip", "interpreter") and self.q.empty() and not self.busy():
+            self.need_prompt = False
+            self.show({"terminal": "$ ", "pip": "pip> "}.get(self.mode, "... " if self.more else ">>> "))
+        shape, title = ("stop", "Stop") if self.busy() else ("play", "Run")
+        if self.run_button.shape != shape:
+            self.run_button.label.text = title
+            self.run_button.set_look(shape=shape)
+
+
+if __name__ == "__main__":
+    IDEApp().run()
