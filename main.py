@@ -1,8 +1,10 @@
 import asyncio
+import code
 import os
 import re
 import sys
 import queue
+import textwrap
 import threading
 import time
 import subprocess
@@ -145,6 +147,11 @@ SHAPES.update({
     "share": [(2, 5, 8, 8.5), (2, 5, 8, 1.5), (1.5, 5, 2.5, 5), (7.5, 8.5, 8.5, 8.5), (7.5, 1.5, 8.5, 1.5)],
 })
 
+SHAPES.update({"interpreter": SHAPES["tools"], "terminal": SHAPES["analysis"],
+               "libraries": [(1, 1, 1, 7, 7, 7, 7, 1, 1, 1), (3, 7, 3, 9, 9, 9, 9, 3, 7, 3),
+                             (4, 2.5, 4, 5.5), (2.5, 4, 5.5, 4)],
+               "samples": SHAPES["files"]})
+
 CODE_SCHEMES = ["monokai", "dracula", "native", "vim"]
 BACKGROUNDS = {"Graphite": (0.12, 0.13, 0.15, 1), "Deep Sea": (0.07, 0.13, 0.17, 1),
                "Night": (0.04, 0.04, 0.06, 1),
@@ -234,6 +241,16 @@ class CommandInput(TextInput):
 
 
 class Console(CommandInput):
+    def _create_line_label(self, text, hint=False):
+        if not ARABIC.search(text):
+            return super(CommandInput, self)._create_line_label(text, hint)
+        line = text.replace("\n", "").replace("\t", "    ").strip()
+        width = max(dp(100), self.width - self.padding[0] - self.padding[2])
+        label = CoreLabel(text=shape(line, "R"), font_name=FONT, font_size=self.font_size,
+                          color=getattr(self, "ink", (1, 1, 1, 1)), halign="right", text_size=(width, None))
+        label.refresh()
+        return label.texture
+
     locked = 0  # everything before this was printed and cannot be edited
     on_command = None
 
@@ -266,6 +283,10 @@ class Console(CommandInput):
         return super().delete_selection(from_undo)
 
     def write_output(self, text):
+        room = max(20, int(self.width / (self.font_size * 0.62)))
+        text = "\n".join(
+            "\n".join(textwrap.wrap(line, room)) if ARABIC.search(line) and len(line) > room else line
+            for line in text.split("\n"))
         typed = self.text[self.locked:]
         printed = (self.text[:self.locked] + text)[-4000:]
         self.text = printed + typed
@@ -282,30 +303,53 @@ def clean_paste(text):
     return text
 
 
-AI_MODEL = "claude-haiku-5-5"
+AI_MODELS = ["gemini-3.8-flash", "gemini-3.5-flash-lite"]  # the second is the spare
 
 
-def ask_ai(key, instruction, code):
+def gemini(key, system, messages):
     import requests
-    answer = requests.post(
-        "https://api.anthropic.com/v1/messages",
-        headers={"x-api-key": key, "anthropic-version": "2023-06-01"},
-        json={"model": AI_MODEL, "max_tokens": 8000,
-              "system": "You edit the person's Python file. Reply with the whole new file "
-                        "in one ```python block, then nothing else.",
-              "messages": [{"role": "user", "content": instruction + "\n\n```python\n" + code + "\n```"}]},
-        timeout=180)
+    body = {"systemInstruction": {"parts": [{"text": system}]},
+            "contents": [{"role": "model" if m["role"] == "assistant" else "user",
+                          "parts": [{"text": m["content"]}]} for m in messages]}
+    for model in AI_MODELS:
+        answer = requests.post(
+            "https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent" % model,
+            headers={"x-goog-api-key": key}, json=body, timeout=180)
+        if answer.status_code not in (404, 429, 503):
+            break
     data = answer.json()
     if answer.status_code != 200:
         raise RuntimeError(data.get("error", {}).get("message", "HTTP %d" % answer.status_code))
-    if data.get("stop_reason") == "max_tokens":
-        raise RuntimeError("The file is too long, the answer was cut. Nothing was changed.")
-    return "".join(part.get("text", "") for part in data["content"] if part.get("type") == "text")
+    first = (data.get("candidates") or [{}])[0]
+    if first.get("finishReason") == "MAX_TOKENS":
+        raise RuntimeError("The answer was cut because it is too long. Nothing was changed.")
+    text = "".join(p.get("text", "") for p in first.get("content", {}).get("parts", []) if not p.get("thought"))
+    return text or "The AI did not answer this request."
+
+
+def ask_ai(key, instruction, code):
+    return gemini(key, "You edit the person's Python file. Reply with the whole new file in one ```python block.",
+                  [{"role": "user", "content": instruction + "\n\n```python\n" + code + "\n```"}])
+
+
+def chat_ai(key, history, file_text):
+    return gemini(key, "You are a coding assistant inside a phone editor. Answer briefly, in the person's language. "
+                       "When you change the file, give the whole new file in one ```python block. The open file is:\n"
+                       "```python\n" + file_text + "\n```", history)
 
 
 def code_from(reply):
     found = re.search("```(?:python)?[ \t]*\n(.*)```", reply, re.S)
     return found.group(1) if found else None
+
+
+SAMPLES = [
+    ("hello.py", "Print a few lines", 'name = "DF Python"\nfor i in range(1, 6):\n    print(i, "Hello", name)\n'),
+    ("calculator.py", "Simple math", 'a, b = 12, 4\nprint("sum", a + b)\nprint("difference", a - b)\nprint("product", a * b)\nprint("division", a / b)\n'),
+    ("timer.py", "Count down", 'import time\n\nfor second in range(10, 0, -1):\n    print(second)\n    time.sleep(1)\nprint("Done")\n'),
+    ("guess.py", "Random numbers", 'import random\n\nfor i in range(5):\n    print("dice:", random.randint(1, 6))\n'),
+    ("web_request.py", "requests example", 'import requests\n\nanswer = requests.get("https://api.github.com", timeout=20)\nprint(answer.status_code)\n'),
+]
 
 
 class Editor(CodeInput):
@@ -472,7 +516,7 @@ if platform == "android":
     os.environ["SSL_CERT_FILE"] = certifi.where()
 
 
-VERSION = "1.4"
+VERSION = "1.9"
 
 
 class IDEApp(App):
@@ -494,6 +538,8 @@ class IDEApp(App):
         self.code_scheme, self.editor_scheme = "monokai", "Graphite"
         self.saved_path = None
         self.running, self.log_position, self.started = False, 0, 0
+        self.shell, self.more = code.InteractiveConsole(), False
+        self.chat, self.waiting = [], False
 
         root = self.main_box = BoxLayout(orientation="vertical", padding=0, spacing=dp(2))
 
@@ -554,15 +600,12 @@ class IDEApp(App):
         self.screen_bar = BoxLayout(size_hint_y=None, height=dp(48), spacing=dp(2))
         self.screen_bar.add_widget(Btn(text="\u2716 Close", size_hint_x=None, width=dp(84),
                                        color=(0.55, 0.2, 0.2, 1), on_release=lambda b: self.set_mode(None)))
-        self.screen_bar.add_widget(self.screen_title)
+        self.screen_bar.add_widget(Widget())
         self.screen_bar.add_widget(Btn(text="\u25b6 Run", size_hint_x=None, width=dp(64),
                                        color=(0.16, 0.55, 0.33, 1),
                                        on_release=lambda b: self.busy() or self.run_or_stop()))
         self.screen_bar.add_widget(Btn(text="\u25a0 Stop", size_hint_x=None, width=dp(72), font_size=dp(13),
                                        on_release=lambda b: self.stop_running()))
-        self.screen_bar.add_widget(Btn(text="Libraries", size_hint_x=None, width=dp(92), font_size=dp(13),
-                                       on_release=lambda b: self.show_libraries()))
-
         Clock.schedule_interval(self.update_output, 0.2)
         return root
 
@@ -697,7 +740,18 @@ class IDEApp(App):
             for button in subtabs.children:
                 button.set_look(tint=ACCENT if button.shape == name.lower() else tuple(FG))
             header(name)
-            if name == "Appearance":
+            if name == "Interpreter":
+                row("Open Python shell", action=lambda: run(lambda: self.set_mode("interpreter")))
+            elif name == "Terminal":
+                row("Open terminal", action=lambda: run(lambda: self.set_mode("terminal")))
+                row("Clear output", action=lambda: run(self.clear))
+            elif name == "Libraries":
+                row("Installed libraries", action=lambda: run(self.open_libraries))
+                row("Install with pip", action=lambda: run(lambda: self.set_mode("pip")))
+            elif name == "Samples":
+                for file_name, about, code in SAMPLES:
+                    row(file_name, value=about, action=lambda n=file_name, c=code: run(lambda: self.use_sample(n, c)))
+            elif name == "Appearance":
                 row("Font", value=self.font_label, action=lambda: choose("font_label", FONTS))
                 size = BoxLayout(size_hint_x=None, width=dp(120))
                 number = Label(text=str(int(self.editor.font_size)), color=tuple(FG))
@@ -730,20 +784,22 @@ class IDEApp(App):
                 button.set_look(tint=ACCENT if on else tuple(FG), selected=on)
             page.clear_widgets()
             subtabs.clear_widgets()
-            subtabs.height = dp(56) if name == "Settings" else 0
-            subtabs.opacity = 1 if name == "Settings" else 0
-            if name == "Settings":
-                for sub in ("Appearance", "Editor", "About"):
+            groups = {"Settings": ("Appearance", "Editor", "About"),
+                      "Tools": ("Interpreter", "Terminal", "Libraries", "Samples")}
+            subtabs.height = dp(56) if name in groups else 0
+            subtabs.opacity = 1 if name in groups else 0
+            if name in groups:
+                for sub in groups[name]:
                     subtabs.add_widget(IconButton(sub.lower(), sub, on_release=lambda b, n=sub: show_sub(n)))
-                show_sub("Appearance")
+                show_sub(groups[name][0])
                 return
             header(name)
             items = {
                 "Project": [("New file", self.new), ("Open file", self.open_file), ("Save", self.save_button), ("Save as...", self.save_as)],
-                "Assistant": [("Edit code with AI", self.ai_window), ("Set API key", self.ai_key_window)],
+                "Assistant": [("Chat", self.chat_window), ("Edit code with AI", self.ai_window), ("Set API key", self.ai_key_window)],
                 "Analysis": [("Check for errors", self.check_code), ("Count lines", self.count_code)],
                 "Tools": [("Terminal", lambda: self.set_mode("terminal")),
-                          ("Pip", lambda: self.set_mode("pip")), ("Installed libraries", self.open_libraries), ("Clear output", self.clear)],
+                          ("Pip", lambda: self.set_mode("pip")), ("Installed libraries", self.open_libraries), ("Samples", self.open_samples), ("Clear output", self.clear)],
             }
             for title, action in items[name]:
                 row(title, action=(lambda a=action: run(a)) if action else None)
@@ -832,24 +888,87 @@ class IDEApp(App):
         self.main_box.add_widget(self.screen_bar)
         self.main_box.add_widget(self.console)
         self.console.readonly = mode == "output"
+        self.console.is_focusable = mode != "output"
         if mode != "output":
             self.need_prompt = True
             Clock.schedule_once(lambda dt: setattr(self.console, "focus", True), 0.3)
 
     def open_libraries(self):
-        self.set_mode("output")
-        self.show_libraries()
+        from importlib.metadata import distributions, version
+        found = {}
+        for name in ("requests", "kivy", "pygments", "arabic-reshaper", "python-bidi", "urllib3",
+                     "idna", "certifi", "charset-normalizer", "six", "pip"):
+            try:
+                found[name] = version(name)
+            except Exception:
+                found[name] = "built in"
+        extra = distributions(path=[self.packages_dir()]) if platform == "android" else distributions()
+        for item in extra:
+            found[item.metadata["Name"]] = item.version
 
-    def show_libraries(self):
-        from importlib.metadata import distributions
-        if platform == "android":
-            mine = distributions(path=[self.packages_dir()])
-            self.show("Built in: requests, kivy, pygments, arabic-reshaper, python-bidi, urllib3, "
-                      "idna, certifi, charset-normalizer, six, pip\n", "FFD866")
-        else:
-            mine = distributions()
-        names = sorted({"%s %s" % (d.metadata["Name"], d.version) for d in mine}, key=str.lower)
-        self.show("Installed:\n%s\n" % ("\n".join(names) or "nothing yet"))
+        window = ModalView(size_hint=(0.95, 0.92))
+        box = paint(BoxLayout(orientation="vertical", padding=dp(8), spacing=dp(6)), BG)
+        cards = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(8))
+        cards.bind(minimum_height=cards.setter("height"))
+        for name in sorted(found, key=str.lower):
+            card = paint(BoxLayout(orientation="vertical", size_hint_y=None, height=dp(58),
+                                   padding=(dp(14), dp(6))), CARD)
+            card.add_widget(text_label(name, font_size=dp(15)))
+            card.add_widget(text_label(found[name], font_size=dp(12), color=tuple(ACCENT)))
+            cards.add_widget(card)
+        scroll = ScrollView()
+        scroll.add_widget(cards)
+        box.add_widget(text_label("Libraries (%d)" % len(found), size_hint_y=None, height=dp(34)))
+        box.add_widget(scroll)
+        box.add_widget(Btn(text="Close", size_hint_y=None, height=dp(44),
+                           on_release=lambda b: window.dismiss()))
+        window.add_widget(box)
+        window.open()
+
+    def use_sample(self, name, code):
+        self.new()
+        if not os.path.exists(os.path.join(self.user_data_dir, name)):
+            self.name_box.text = name
+        self.editor.text = code
+        self.refresh_tabs()
+
+    def interpret(self, line):
+        # one line at a time, variables stay until the app closes
+        def work():
+            try:
+                with redirect_stdout(Writer(self.q)), redirect_stderr(Writer(self.q)):
+                    self.more = self.shell.push(line)
+            except BaseException:
+                Writer(self.q).write(traceback.format_exc())
+
+        self.thread = threading.Thread(target=work, daemon=True)
+        self.thread.start()
+
+    def open_samples(self):
+        window = ModalView(size_hint=(0.95, 0.92))
+        box = paint(BoxLayout(orientation="vertical", padding=dp(8), spacing=dp(8)), BG)
+        box.add_widget(text_label("Samples", size_hint_y=None, height=dp(34)))
+
+        def use(name, code):
+            window.dismiss()
+            self.new()
+            if not os.path.exists(os.path.join(self.user_data_dir, name)):
+                self.name_box.text = name
+            self.editor.text = code
+            self.refresh_tabs()
+
+        for name, about, code in SAMPLES:
+            card = paint(Row(orientation="vertical", size_hint_y=None, height=dp(62),
+                             padding=(dp(14), dp(6))), CARD)
+            card.add_widget(text_label(name, font_size=dp(15)))
+            card.add_widget(text_label(about, font_size=dp(12), color=tuple(ACCENT)))
+            card.bind(on_release=lambda w, n=name, c=code: use(n, c))
+            box.add_widget(card)
+        box.add_widget(Widget())
+        box.add_widget(Btn(text="Close", size_hint_y=None, height=dp(44),
+                           on_release=lambda b: window.dismiss()))
+        window.add_widget(box)
+        window.open()
 
     def stop_running(self):
         if self.busy():
@@ -895,6 +1014,10 @@ class IDEApp(App):
     def send_command(self, typed):
         text = typed.strip()
         self.need_prompt = True
+        if self.mode == "interpreter":
+            if not self.busy():
+                self.interpret(typed)
+            return
         if not text:
             return
         if self.busy():
@@ -1196,10 +1319,10 @@ class IDEApp(App):
     def ai_key_window(self):
         window = ModalView(size_hint=(0.95, None), height=dp(170), pos_hint={"top": 0.95})
         box = paint(BoxLayout(orientation="vertical", padding=dp(8), spacing=dp(6)), CARD)
-        field = TextInput(hint_text="Paste your Anthropic API key", password=True, multiline=False)
+        field = TextInput(hint_text="Paste your Gemini API key", password=True, multiline=False)
 
         def keep(button):
-            with open(os.path.join(self.user_data_dir, "ai_key.txt"), "w") as f:
+            with open(os.path.join(self.user_data_dir, "gemini_key.txt"), "w") as f:
                 f.write(field.text.strip())
             window.dismiss()
             self.toast("API key saved on this phone")
@@ -1210,9 +1333,75 @@ class IDEApp(App):
         window.add_widget(box)
         window.open()
 
+    def chat_window(self):
+        try:
+            with open(os.path.join(self.user_data_dir, "gemini_key.txt")) as f:
+                key = f.read().strip()
+        except OSError:
+            key = ""
+        if not key:
+            self.ai_key_window()
+            return
+        window = ModalView(size_hint=(0.97, 0.9), pos_hint={"top": 0.98}, auto_dismiss=False)
+        box = paint(BoxLayout(orientation="vertical", padding=dp(8), spacing=dp(6)), CARD)
+        talk = CommandInput(readonly=True, font_name=FONT, font_size=dp(13))
+        ask = CommandInput(hint_text="Message", font_name=FONT, size_hint_y=None, height=dp(80))
+        buttons = BoxLayout(size_hint_y=None, height=dp(44))
+
+        def redraw():
+            talk.text = "\n\n".join(("You: " if m["role"] == "user" else "AI: ") + m["content"]
+                                    for m in self.chat)
+            talk.cursor = talk.get_cursor_from_index(len(talk.text))
+
+        def done(reply, ok):
+            self.waiting = False
+            if ok:
+                self.chat.append({"role": "assistant", "content": reply})
+                redraw()
+            else:
+                ask.text = self.chat.pop()["content"]  # nothing was answered, give the message back
+                redraw()
+                talk.text += "\n\n" + reply
+
+        def work(history, file_text):
+            try:
+                reply, ok = chat_ai(key, history, file_text), True
+            except Exception as error:
+                reply, ok = "Error: %s" % error, False
+            Clock.schedule_once(lambda dt: done(reply, ok))
+
+        def send(button):
+            if self.waiting or not ask.text.strip():
+                return
+            self.waiting = True
+            self.chat.append({"role": "user", "content": ask.text.strip()})
+            ask.text = ""
+            redraw()
+            talk.text += "\n\n..."
+            history = self.chat[-9:]  # nine, so it starts with the person's message
+            threading.Thread(target=work, args=(history, self.editor.text), daemon=True).start()
+
+        def apply(button):
+            replies = [m["content"] for m in self.chat if m["role"] == "assistant"]
+            new_text = code_from(replies[-1]) if replies else None
+            if new_text:
+                self.editor.text = new_text
+                window.dismiss()
+            else:
+                self.toast("No code in the last answer")
+
+        buttons.add_widget(Btn(text="Close", on_release=lambda b: window.dismiss()))
+        buttons.add_widget(Btn(text="Apply code", on_release=apply))
+        buttons.add_widget(Btn(text="Send", color=(0.16, 0.55, 0.33, 1), on_release=send))
+        for widget in (talk, ask, buttons):
+            box.add_widget(widget)
+        window.add_widget(box)
+        redraw()
+        window.open()
+
     def ai_window(self):
         try:
-            with open(os.path.join(self.user_data_dir, "ai_key.txt")) as f:
+            with open(os.path.join(self.user_data_dir, "gemini_key.txt")) as f:
                 key = f.read().strip()
         except OSError:
             key = ""
@@ -1407,9 +1596,9 @@ class IDEApp(App):
             self.show(*self.q.get())
         if self.running:
             self.read_log()
-        if self.need_prompt and self.mode in ("terminal", "pip") and self.q.empty() and not self.busy():
+        if self.need_prompt and self.mode in ("terminal", "pip", "interpreter") and self.q.empty() and not self.busy():
             self.need_prompt = False
-            self.show("$ " if self.mode == "terminal" else "pip> ")
+            self.show({"terminal": "$ ", "pip": "pip> "}.get(self.mode, "... " if self.more else ">>> "))
         shape, title = ("stop", "Stop") if self.busy() else ("play", "Run")
         if self.run_button.shape != shape:
             self.run_button.label.text = title
