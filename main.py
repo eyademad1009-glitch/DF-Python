@@ -404,7 +404,7 @@ class Editor(CodeInput):
         if start[2] or max(abs(dx), abs(dy)) > dp(12):
             start[2] = True
             widest = max((t.width for t in self._lines_labels if t), default=0)
-            max_x = max(start[0], widest - self.width + dp(60))
+            max_x = 0 if self.do_wrap else max(start[0], widest - self.width + dp(60))
             max_y = max(start[1], self.minimum_height - self.height)
             self.scroll_x = min(max_x, max(0, start[0] - dx))
             self.scroll_y = min(max_y, max(0, start[1] + dy))
@@ -427,10 +427,11 @@ class Editor(CodeInput):
         return super().keyboard_on_key_down(window, keycode, text, modifiers)
 
     def show_start(self, dt):
-        # after a big paste, jump to the top and draw the lines again
-        self.cursor = (0, 0)
-        self.scroll_x = self.scroll_y = 0
+        # draw the lines again after a big paste; the cursor stays after the pasted
+        # text, so the next paste goes below it and not at the top
+        place = self.cursor_index()
         self._refresh_text(self.text)
+        self.cursor = self.get_cursor_from_index(place)
 
     def do_backspace(self, from_undo=False, mode="bkspc"):
         if self.selection_text:
@@ -542,7 +543,7 @@ if platform == "android":
     os.environ["SSL_CERT_FILE"] = certifi.where()
 
 
-VERSION = "2.1"
+VERSION = "2.4"
 
 
 class IDEApp(App):
@@ -632,7 +633,7 @@ class IDEApp(App):
                                        on_release=lambda b: self.busy() or self.run_or_stop()))
         self.screen_bar.add_widget(Btn(text="\u25a0 Stop", size_hint_x=None, width=dp(72), font_size=dp(13),
                                        on_release=lambda b: self.stop_running()))
-        Clock.schedule_interval(self.update_output, 0.2)
+        Clock.schedule_interval(self.update_output, 0.05)
         return root
 
     def tool_button(self, text, action, **kwargs):
@@ -1221,6 +1222,8 @@ class IDEApp(App):
         self.editor.text = doc["text"]
         self.editor.cursor = (0, 0)
         self.dirty = doc["dirty"]
+        if self.saved_path:
+            self.remember(self.saved_path)  # reopen the tab the person was on
         self.refresh_tabs()
 
     def switch(self, index):
@@ -1624,10 +1627,11 @@ class IDEApp(App):
             self.show("The background service stopped or did not start\n")
 
     def update_output(self, dt):
-        for _ in range(50):
-            if self.q.empty():
-                break
-            self.show(*self.q.get())
+        parts = []  # draw everything that arrived in one go
+        while len(parts) < 500 and not self.q.empty():
+            parts.append(self.q.get()[0])
+        if parts:
+            self.show("".join(parts))
         if self.running:
             self.read_log()
         if self.need_prompt and self.mode in ("terminal", "pip", "interpreter") and self.q.empty() and not self.busy():
